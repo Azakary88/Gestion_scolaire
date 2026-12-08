@@ -1,0 +1,26 @@
+# Python caches and local virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local school spreadsheets and databases
+*.xls
+*.xlsx
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Imports, exports, generated documents and renderings
+/uploads/
+/exports/
+/bulletins/
+/render_proposition*/
+
+# Local artifact without an extension (Excel workbook)
+/C6799E10
+
+# Common OS/editor artifacts
+.DS_Store
+.vscode/

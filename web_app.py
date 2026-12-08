@@ -1,10 +1,18 @@
+from email.parser import BytesParser
+from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
-import cgi
+import ipaddress
 import json
 import mimetypes
+import re
+import threading
 import traceback
+import uuid
+import webbrowser
+import zipfile
 
 import generer_bulletins as bulletins
 import school_db
@@ -13,6 +21,9 @@ import school_db
 ROOT = Path(__file__).resolve().parent
 UPLOADS = ROOT / "uploads"
 OUTPUTS = ROOT / "bulletins"
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_JSON_BYTES = 1024 * 1024
+EXCEL_SUFFIXES = {".xls", ".xlsx"}
 
 
 HTML = r"""<!doctype html>
@@ -185,9 +196,9 @@ HTML = r"""<!doctype html>
       <div id="trim" class="panel active">
         <h2>Bulletins trimestriels</h2>
         <div class="actions">
-          <button onclick="generate('trimester',' 1er Trimestre')">Bulletins T1</button>
-          <button onclick="generate('trimester',' 2eme Trimestre')">Bulletins T2</button>
-          <button onclick="generate('trimester',' 3eme Trimestre')">Bulletins T3</button>
+          <button onclick="generate('trimester','1er Trimestre')">Bulletins T1</button>
+          <button onclick="generate('trimester','2eme Trimestre')">Bulletins T2</button>
+          <button onclick="generate('trimester','3eme Trimestre')">Bulletins T3</button>
           <button class="gold" onclick="generate('all_trimesters')">Générer les 3 trimestres</button>
         </div>
       </div>
@@ -223,6 +234,7 @@ HTML = r"""<!doctype html>
           <button class="secondary" onclick="importToDb()">Importer le fichier dans la base</button>
           <button class="green" onclick="exportDbExcel()">Exporter la base vers Excel</button>
         </div>
+        <input id="studentId" type="hidden">
         <div class="row">
           <div><label>Classe</label><input id="studentClasse" value="CP2 A"></div>
           <div><label>Nom & Prénom</label><input id="studentName" placeholder="Nom et prénom"></div>
@@ -232,12 +244,15 @@ HTML = r"""<!doctype html>
         <div class="row">
           <div><label>Scolarité</label><input id="studentScolarite" type="number" min="0" max="20"></div>
           <div><label>Photo</label><input id="studentPhoto" placeholder="chemin de la photo"></div>
-          <div style="display:flex;align-items:end;"><button onclick="saveStudent()">Inscrire / modifier</button></div>
+          <div style="display:flex;align-items:end;gap:6px;flex-wrap:wrap;">
+            <button id="saveStudentButton" onclick="saveStudent()">Inscrire</button>
+            <button id="cancelStudentEdit" class="secondary" onclick="resetStudentForm()" hidden>Annuler</button>
+          </div>
           <div style="display:flex;align-items:end;"><button class="secondary" onclick="loadStudents()">Actualiser</button></div>
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Nom & Prénom</th><th>Sexe</th><th>Age</th><th>Scolarité</th><th>Photo</th></tr></thead>
+            <thead><tr><th>Nom & Prénom</th><th>Sexe</th><th>Age</th><th>Scolarité</th><th>Photo</th><th>Actions</th></tr></thead>
             <tbody id="studentsRows"></tbody>
           </table>
         </div>
@@ -276,10 +291,7 @@ HTML = r"""<!doctype html>
     const statusBox = document.getElementById("status");
     const docs = document.getElementById("docs");
     const outputDir = document.getElementById("outputDir");
-    initConfig();
-    initDefaultFile();
-    loadClasses();
-    loadDocuments();
+    initializeApp();
 
     document.querySelectorAll(".tab").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -327,7 +339,17 @@ HTML = r"""<!doctype html>
     async function initConfig() {
       const res = await fetch("/api/config");
       const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Configuration indisponible.");
       matieres = json.matieres || [];
+    }
+
+    async function initializeApp() {
+      try {
+        await initConfig();
+        await Promise.all([initDefaultFile(), loadClasses(), loadDocuments()]);
+      } catch (error) {
+        showError("Initialisation impossible : " + error.message);
+      }
     }
 
     function fillSheets(sheets) {
@@ -383,8 +405,22 @@ HTML = r"""<!doctype html>
     function addDoc(doc) {
       const row = document.createElement("div");
       row.className = "doc";
-      const detail = doc.pages ? `${doc.pages} page(s), ${doc.students || ""} élève(s)` : "Document disponible";
-      row.innerHTML = `<div><strong>${doc.label}</strong><br><span class="pill">${detail}</span></div><a href="${doc.url}" target="_blank">Ouvrir</a>`;
+      const info = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = doc.label || "Document";
+      const detail = document.createElement("span");
+      detail.className = "pill";
+      detail.textContent = doc.pages ? `${doc.pages} page(s), ${doc.students || ""} élève(s)` : "Document disponible";
+      info.append(title, document.createElement("br"), detail);
+
+      const link = document.createElement("a");
+      const url = new URL(doc.url || "/", window.location.href);
+      if (url.origin !== window.location.origin) return;
+      link.href = url.href;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "Ouvrir";
+      row.append(info, link);
       docs.appendChild(row);
     }
 
@@ -412,7 +448,8 @@ HTML = r"""<!doctype html>
       const res = await fetch("/api/classes");
       const json = await res.json();
       const select = document.getElementById("gradeClasse");
-      select.innerHTML = "";
+      const previousGradeClass = select.value;
+      select.replaceChildren();
       const values = json.classes && json.classes.length ? json.classes : [classeSimple()];
       values.forEach(classe => {
         const opt = document.createElement("option");
@@ -420,7 +457,9 @@ HTML = r"""<!doctype html>
         opt.textContent = classe;
         select.appendChild(opt);
       });
-      document.getElementById("studentClasse").value = values[0] || classeSimple();
+      if (values.includes(previousGradeClass)) select.value = previousGradeClass;
+      const studentClass = document.getElementById("studentClasse");
+      if (!values.includes(studentClass.value)) studentClass.value = values[0] || classeSimple();
       await loadStudents();
     }
 
@@ -454,6 +493,30 @@ HTML = r"""<!doctype html>
       statusBox.textContent = "Excel généré depuis la base : " + json.name + "\nVous pouvez maintenant générer les bulletins avec ce fichier.";
     }
 
+    function resetStudentForm() {
+      document.getElementById("studentId").value = "";
+      document.getElementById("studentName").value = "";
+      document.getElementById("studentSexe").value = "";
+      document.getElementById("studentAge").value = "";
+      document.getElementById("studentScolarite").value = "";
+      document.getElementById("studentPhoto").value = "";
+      document.getElementById("saveStudentButton").textContent = "Inscrire";
+      document.getElementById("cancelStudentEdit").hidden = true;
+    }
+
+    function editStudent(eleve) {
+      document.getElementById("studentId").value = eleve.id;
+      document.getElementById("studentClasse").value = eleve.classe || "";
+      document.getElementById("studentName").value = eleve.nom_prenom || "";
+      document.getElementById("studentSexe").value = eleve.sexe || "";
+      document.getElementById("studentAge").value = eleve.age || "";
+      document.getElementById("studentScolarite").value = eleve.scolarite || "";
+      document.getElementById("studentPhoto").value = eleve.photo || "";
+      document.getElementById("saveStudentButton").textContent = "Enregistrer les modifications";
+      document.getElementById("cancelStudentEdit").hidden = false;
+      document.getElementById("studentName").focus();
+    }
+
     async function saveStudent() {
       const data = {
         classe: document.getElementById("studentClasse").value.trim(),
@@ -463,6 +526,8 @@ HTML = r"""<!doctype html>
         scolarite: document.getElementById("studentScolarite").value,
         photo: document.getElementById("studentPhoto").value.trim()
       };
+      const id = document.getElementById("studentId").value;
+      if (id) data.id = Number(id);
       const res = await fetch("/api/students", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
@@ -471,10 +536,17 @@ HTML = r"""<!doctype html>
       const json = await res.json();
       if (!res.ok) return showError(json.error);
       statusBox.textContent = "Élève enregistré : " + json.student.nom_prenom;
-      document.getElementById("studentName").value = "";
-      document.getElementById("studentAge").value = "";
-      document.getElementById("studentScolarite").value = "";
-      document.getElementById("studentPhoto").value = "";
+      resetStudentForm();
+      await loadClasses();
+    }
+
+    async function deleteStudent(eleve) {
+      if (!window.confirm(`Supprimer définitivement ${eleve.nom_prenom} et ses notes ?`)) return;
+      const res = await fetch(`/api/students?id=${encodeURIComponent(eleve.id)}`, {method: "DELETE"});
+      const json = await res.json();
+      if (!res.ok) return showError(json.error);
+      if (String(document.getElementById("studentId").value) === String(eleve.id)) resetStudentForm();
+      statusBox.textContent = "Élève et notes supprimés.";
       await loadClasses();
     }
 
@@ -482,11 +554,30 @@ HTML = r"""<!doctype html>
       const classe = document.getElementById("studentClasse").value || classeSimple();
       const res = await fetch("/api/students?classe=" + encodeURIComponent(classe));
       const json = await res.json();
+      if (!res.ok) return showError(json.error);
       const tbody = document.getElementById("studentsRows");
-      tbody.innerHTML = "";
+      tbody.replaceChildren();
       (json.students || []).forEach(eleve => {
         const tr = document.createElement("tr");
-        tr.innerHTML = `<td class="name">${eleve.nom_prenom}</td><td>${eleve.sexe || ""}</td><td>${eleve.age || ""}</td><td>${eleve.scolarite || ""}</td><td>${eleve.photo || ""}</td>`;
+        [eleve.nom_prenom, eleve.sexe, eleve.age, eleve.scolarite, eleve.photo].forEach((value, index) => {
+          const td = document.createElement("td");
+          if (index === 0) td.className = "name";
+          td.textContent = value == null ? "" : String(value);
+          tr.appendChild(td);
+        });
+        const actions = document.createElement("td");
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "secondary";
+        edit.textContent = "Modifier";
+        edit.addEventListener("click", () => editStudent(eleve));
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "secondary";
+        remove.textContent = "Supprimer";
+        remove.addEventListener("click", () => deleteStudent(eleve));
+        actions.append(edit, document.createTextNode(" "), remove);
+        tr.appendChild(actions);
         tbody.appendChild(tr);
       });
     }
@@ -499,15 +590,33 @@ HTML = r"""<!doctype html>
       if (!res.ok) return showError(json.error);
       const head = document.getElementById("gradesHead");
       const body = document.getElementById("gradesRows");
-      head.innerHTML = `<tr><th>Élève</th>${matieres.map(m => `<th>${m.libelle}</th>`).join("")}</tr>`;
-      body.innerHTML = "";
+      const headerRow = document.createElement("tr");
+      for (const label of ["Élève", ...matieres.map(m => m.libelle)]) {
+        const th = document.createElement("th");
+        th.textContent = label;
+        headerRow.appendChild(th);
+      }
+      head.replaceChildren(headerRow);
+      body.replaceChildren();
       (json.students || []).forEach(eleve => {
         const tr = document.createElement("tr");
         tr.dataset.id = eleve.id;
-        tr.innerHTML = `<td class="name">${eleve.nom_prenom}</td>` + matieres.map(m => {
-          const value = (eleve.notes && eleve.notes[m.colonne]) || "";
-          return `<td><input type="number" step="0.01" min="0" max="10" data-col="${m.colonne}" value="${value}"></td>`;
-        }).join("");
+        const name = document.createElement("td");
+        name.className = "name";
+        name.textContent = eleve.nom_prenom || "";
+        tr.appendChild(name);
+        matieres.forEach(m => {
+          const cell = document.createElement("td");
+          const input = document.createElement("input");
+          input.type = "number";
+          input.step = "0.01";
+          input.min = "0";
+          input.max = "10";
+          input.dataset.col = m.colonne;
+          input.value = eleve.notes && eleve.notes[m.colonne] != null ? eleve.notes[m.colonne] : "";
+          cell.appendChild(input);
+          tr.appendChild(cell);
+        });
         body.appendChild(tr);
       });
       statusBox.textContent = `${(json.students || []).length} élève(s) chargés pour ${classe}, ${trimestre}.`;
@@ -516,6 +625,9 @@ HTML = r"""<!doctype html>
     async function saveGrades() {
       const classe = document.getElementById("gradeClasse").value || classeSimple();
       const trimestre = document.getElementById("gradeTrimester").value;
+      const inputs = [...document.querySelectorAll("#gradesRows input[data-col]")];
+      const invalid = inputs.find(input => input.value !== "" && (!Number.isFinite(Number(input.value)) || Number(input.value) < 0 || Number(input.value) > 10));
+      if (invalid) return showError("Chaque note doit être comprise entre 0 et 10.");
       const rows = [...document.querySelectorAll("#gradesRows tr")].map(tr => {
         const notes = {};
         tr.querySelectorAll("input[data-col]").forEach(input => notes[input.dataset.col] = input.value);
@@ -544,10 +656,21 @@ def json_response(handler, payload, status=200):
     handler.wfile.write(body)
 
 
-def safe_path(value):
-    path = Path(value).resolve()
-    if ROOT not in path.parents and path != ROOT:
+def safe_path(value, *, allowed_roots=(ROOT,), suffixes=None):
+    if not isinstance(value, (str, Path)) or not str(value).strip():
+        raise bulletins.ValidationErreur("Chemin de fichier manquant.")
+    try:
+        path = Path(value).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise bulletins.ValidationErreur("Fichier introuvable.") from exc
+
+    roots = [Path(root).resolve() for root in allowed_roots]
+    if not any(path == root or root in path.parents for root in roots):
         raise bulletins.ValidationErreur("Chemin non autorisé.")
+    if not path.is_file():
+        raise bulletins.ValidationErreur("Le chemin indiqué n'est pas un fichier.")
+    if suffixes and path.suffix.lower() not in suffixes:
+        raise bulletins.ValidationErreur("Type de fichier non autorisé.")
     return path
 
 
@@ -566,7 +689,54 @@ def documents_existants():
 
 
 class Handler(BaseHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    @staticmethod
+    def _is_loopback_name(hostname):
+        if not hostname:
+            return False
+        if hostname.lower() == "localhost":
+            return True
+        try:
+            return ipaddress.ip_address(hostname).is_loopback
+        except ValueError:
+            return False
+
+    def _request_is_local_and_same_origin(self):
+        try:
+            if not ipaddress.ip_address(self.client_address[0]).is_loopback:
+                return False
+        except ValueError:
+            return False
+
+        host = self.headers.get("Host", "")
+        hostname = urlparse("//" + host).hostname if host else ""
+        if hostname and not self._is_loopback_name(hostname):
+            return False
+
+        origin = self.headers.get("Origin")
+        if origin:
+            parsed_origin = urlparse(origin)
+            if parsed_origin.scheme != "http" or not self._is_loopback_name(parsed_origin.hostname):
+                return False
+            if parsed_origin.port not in (None, self.server.server_port):
+                return False
+        return True
+
+    def _reject_untrusted_request(self):
+        if self._request_is_local_and_same_origin():
+            return False
+        json_response(self, {"error": "Accès local uniquement."}, 403)
+        return True
+
     def do_GET(self):
+        if self._reject_untrusted_request():
+            return
         parsed = urlparse(self.path)
         if parsed.path == "/":
             body = HTML.encode("utf-8")
@@ -600,13 +770,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/download":
             try:
-                path = safe_path(parse_qs(parsed.query).get("path", [""])[0])
+                path = safe_path(
+                    parse_qs(parsed.query).get("path", [""])[0],
+                    allowed_roots=(OUTPUTS,),
+                    suffixes={".pdf", ".docx"},
+                )
                 if not path.exists():
                     raise FileNotFoundError(path)
                 data = path.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream")
-                self.send_header("Content-Disposition", f'inline; filename="{path.name}"')
+                safe_name = re.sub(r'[\r\n"\\]', "_", path.name)
+                self.send_header("Content-Disposition", f'inline; filename="{safe_name}"; filename*=UTF-8\'\'{quote(path.name)}')
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -616,6 +791,8 @@ class Handler(BaseHTTPRequestHandler):
         json_response(self, {"error": "Route introuvable."}, 404)
 
     def do_POST(self):
+        if self._reject_untrusted_request():
+            return
         if self.path == "/api/upload":
             self.upload()
             return
@@ -636,17 +813,79 @@ class Handler(BaseHTTPRequestHandler):
             return
         json_response(self, {"error": "Route introuvable."}, 404)
 
-    def upload(self):
+    def do_DELETE(self):
+        if self._reject_untrusted_request():
+            return
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/students":
+            json_response(self, {"error": "Route introuvable."}, 404)
+            return
         try:
-            UPLOADS.mkdir(exist_ok=True)
-            form = cgi.FieldStorage(fp=self.rfile, headers=self.headers, environ={"REQUEST_METHOD": "POST"})
-            item = form["file"]
-            filename = Path(item.filename).name
-            target = UPLOADS / filename
-            target.write_bytes(item.file.read())
-            sheets = bulletins.lister_feuilles(target)
-            json_response(self, {"name": filename, "path": str(target), "sheets": sheets})
+            raw_id = parse_qs(parsed.query).get("id", [""])[0]
+            student_id = int(raw_id)
+            if student_id <= 0:
+                raise ValueError
+            json_response(self, school_db.delete_student(student_id))
+        except (ValueError, bulletins.ValidationErreur) as exc:
+            json_response(self, {"error": str(exc) or "Identifiant d'élève invalide."}, 400)
         except Exception as exc:
+            json_response(self, {"error": str(exc)}, 400)
+
+    def upload(self):
+        target = None
+        try:
+            content_type = self.headers.get("Content-Type", "")
+            if self.headers.get_content_type() != "multipart/form-data":
+                raise bulletins.ValidationErreur("L'envoi doit être un formulaire multipart.")
+            raw = self.read_body(MAX_UPLOAD_BYTES)
+            message = BytesParser(policy=email_policy).parsebytes(
+                f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("ascii") + raw
+            )
+            if not message.is_multipart():
+                raise bulletins.ValidationErreur("Formulaire multipart invalide.")
+
+            item = next((
+                part for part in message.iter_parts()
+                if part.get_content_disposition() == "form-data"
+                and part.get_param("name", header="content-disposition") == "file"
+                and part.get_filename()
+            ), None)
+            if item is None:
+                raise bulletins.ValidationErreur("Aucun fichier Excel n'a été transmis.")
+
+            original_name = str(item.get_filename()).replace("\\", "/").split("/")[-1]
+            suffix = Path(original_name).suffix.lower()
+            if suffix not in EXCEL_SUFFIXES:
+                raise bulletins.ValidationErreur("Seuls les fichiers .xlsx et .xls sont acceptés.")
+            file_bytes = item.get_payload(decode=True) or b""
+            if not file_bytes:
+                raise bulletins.ValidationErreur("Le fichier transmis est vide.")
+            if len(file_bytes) > MAX_UPLOAD_BYTES:
+                raise bulletins.ValidationErreur("Le fichier dépasse la taille maximale autorisée (25 Mo).")
+
+            if suffix == ".xlsx":
+                try:
+                    with zipfile.ZipFile(BytesIO(file_bytes)) as workbook:
+                        members = workbook.infolist()
+                        if "xl/workbook.xml" not in {member.filename for member in members}:
+                            raise bulletins.ValidationErreur("Le fichier .xlsx n'est pas un classeur valide.")
+                        if len(members) > 2000 or sum(member.file_size for member in members) > 100 * 1024 * 1024:
+                            raise bulletins.ValidationErreur("Le contenu décompressé du classeur est trop volumineux.")
+                except zipfile.BadZipFile as exc:
+                    raise bulletins.ValidationErreur("Le fichier .xlsx n'est pas un classeur valide.") from exc
+            elif not file_bytes.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
+                raise bulletins.ValidationErreur("Le fichier .xls n'est pas un classeur Excel valide.")
+
+            stem = re.sub(r"[^\w.-]+", "_", Path(original_name).stem, flags=re.UNICODE).strip("._")[:80] or "classeur"
+            filename = f"{stem}_{uuid.uuid4().hex[:8]}{suffix}"
+            UPLOADS.mkdir(parents=True, exist_ok=True)
+            target = UPLOADS / filename
+            target.write_bytes(file_bytes)
+            sheets = bulletins.lister_feuilles(target)
+            json_response(self, {"name": filename, "path": str(target.resolve()), "sheets": sheets})
+        except Exception as exc:
+            if target is not None:
+                target.unlink(missing_ok=True)
             json_response(self, {"error": str(exc)}, 400)
 
     def default_file(self):
@@ -666,16 +905,38 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             json_response(self, {"error": str(exc)}, 400)
 
+    def read_body(self, max_bytes):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except (TypeError, ValueError) as exc:
+            raise bulletins.ValidationErreur("Taille de requête invalide.") from exc
+        if length < 0:
+            raise bulletins.ValidationErreur("Taille de requête invalide.")
+        if length > max_bytes:
+            raise bulletins.ValidationErreur("La requête dépasse la taille maximale autorisée.")
+        body = self.rfile.read(length)
+        if len(body) != length:
+            raise bulletins.ValidationErreur("Requête incomplète.")
+        return body
+
     def read_json(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        if not length:
+        if self.headers.get_content_type() != "application/json":
+            raise bulletins.ValidationErreur("Le contenu doit être au format JSON.")
+        body = self.read_body(MAX_JSON_BYTES)
+        if not body:
             return {}
-        return json.loads(self.rfile.read(length).decode("utf-8"))
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise bulletins.ValidationErreur("JSON invalide.") from exc
+        if not isinstance(data, dict):
+            raise bulletins.ValidationErreur("Le JSON doit être un objet.")
+        return data
 
     def import_db(self):
         try:
             data = self.read_json()
-            file_path = safe_path(data["file"])
+            file_path = safe_path(data["file"], suffixes=EXCEL_SUFFIXES)
             classe = data.get("classe", bulletins.CLASSE)
             selections = data.get("selections", {})
             result = school_db.import_excel(file_path, selections, classe)
@@ -714,13 +975,25 @@ class Handler(BaseHTTPRequestHandler):
     def generate(self):
         try:
             data = self.read_json()
-            file_path = safe_path(data["file"])
+            file_path = safe_path(data["file"], suffixes=EXCEL_SUFFIXES)
             output = OUTPUTS
             annee = data.get("annee", bulletins.ANNEE)
             ceb = data.get("ceb", bulletins.CEB)
             ecole = data.get("ecole", bulletins.ECOLE)
             classe = data.get("classe", bulletins.CLASSE)
             selections = data.get("selections", {})
+            if not isinstance(selections, dict):
+                raise bulletins.ValidationErreur("Sélection des feuilles invalide.")
+            available_sheets = set(bulletins.lister_feuilles(file_path))
+
+            def selected_sheet(code):
+                sheet = selections.get(code)
+                if not isinstance(sheet, str) or not sheet.strip():
+                    raise bulletins.ValidationErreur(f"Aucune feuille sélectionnée pour {code}.")
+                if sheet not in available_sheets:
+                    raise bulletins.ValidationErreur(f"La feuille {sheet!r} n'existe pas dans le classeur.")
+                return sheet
+
             docs = []
             warnings = []
 
@@ -735,22 +1008,28 @@ class Handler(BaseHTTPRequestHandler):
                 })
 
             kind = data.get("kind")
-            term = data.get("term")
+            term = str(data.get("term") or "").strip()
             if kind == "trimester":
                 label = {"1er Trimestre": "PREMIER TRIMESTRE", "2eme Trimestre": "DEUXIEME TRIMESTRE", "3eme Trimestre": "TROISIEME TRIMESTRE"}[term]
-                add("Bulletins " + label, bulletins.generer_bulletins_trimestre(file_path, selections[term], label, output, annee, ceb, ecole, classe))
+                add("Bulletins " + label, bulletins.generer_bulletins_trimestre(file_path, selected_sheet(term), label, output, annee, ceb, ecole, classe))
             elif kind == "all_trimesters":
                 for code, label in [("1er Trimestre", "PREMIER TRIMESTRE"), ("2eme Trimestre", "DEUXIEME TRIMESTRE"), ("3eme Trimestre", "TROISIEME TRIMESTRE")]:
-                    add("Bulletins " + label, bulletins.generer_bulletins_trimestre(file_path, selections[code], label, output, annee, ceb, ecole, classe))
+                    add("Bulletins " + label, bulletins.generer_bulletins_trimestre(file_path, selected_sheet(code), label, output, annee, ceb, ecole, classe))
             elif kind == "annual":
-                selected = [(code, selections[code]) for code in ["1er Trimestre", "2eme Trimestre", "3eme Trimestre"]]
+                selected = [
+                    (code, selected_sheet(label))
+                    for code, label in [("T1", "1er Trimestre"), ("T2", "2eme Trimestre"), ("T3", "3eme Trimestre")]
+                ]
                 add("Bulletins annuels", bulletins.generer_bulletins_annuels(file_path, selected, output, annee, ceb, ecole, classe))
             elif kind == "proposal":
-                selected = [(code, selections[code]) for code in ["1er Trimestre", "2eme Trimestre", "3eme Trimestre"]]
+                selected = [
+                    (code, selected_sheet(label))
+                    for code, label in [("T1", "1er Trimestre"), ("T2", "2eme Trimestre"), ("T3", "3eme Trimestre")]
+                ]
                 add("Proposition de fin d'année", bulletins.generer_proposition_fin_annee(file_path, selected, output, annee=annee.replace("ANNEE SCOLAIRE ", ""), ceb=ceb.replace("CEB DE ", ""), ecole=ecole.replace("ECOLE DE ", ""), classe=classe))
             elif kind == "synoptic":
                 label = {"1er Trimestre": "PREMIER TRIMESTRE", "2eme Trimestre": "DEUXIEME TRIMESTRE", "3eme Trimestre": "TROISIEME TRIMESTRE"}[term]
-                add("Tableau synoptique " + label, bulletins.generer_tableau_synoptique(file_path, selections[term], label, output, annee, ceb, ecole, classe))
+                add("Tableau synoptique " + label, bulletins.generer_tableau_synoptique(file_path, selected_sheet(term), label, output, annee, ceb, ecole, classe))
             else:
                 raise bulletins.ValidationErreur("Action inconnue.")
 
@@ -760,9 +1039,22 @@ class Handler(BaseHTTPRequestHandler):
             json_response(self, {"error": str(exc)}, 400)
 
 
-def run(host="127.0.0.1", port=8013):
-    print(f"Interface disponible sur http://{host}:{port}")
-    ThreadingHTTPServer((host, port), Handler).serve_forever()
+def run(host="127.0.0.1", port=8013, open_browser=True):
+    if host.lower() != "localhost":
+        try:
+            if not ipaddress.ip_address(host).is_loopback:
+                raise ValueError("Le serveur doit rester lié à une adresse locale (127.0.0.1 ou localhost).")
+        except ValueError as exc:
+            if str(exc).startswith("Le serveur doit rester"):
+                raise
+            raise ValueError("Adresse d'écoute invalide ; utilisez 127.0.0.1 ou localhost.") from exc
+    server = ThreadingHTTPServer((host, port), Handler)
+    url_host = "localhost" if host == "localhost" else "127.0.0.1"
+    url = f"http://{url_host}:{server.server_port}"
+    print(f"Interface disponible sur {url}")
+    if open_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    server.serve_forever()
 
 
 if __name__ == "__main__":

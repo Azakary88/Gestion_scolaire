@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import webbrowser
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
@@ -238,7 +239,10 @@ class InterfaceBulletins(tk.Tk):
 
     def ouvrir_pdf(self):
         if self.pdf_genere and self.pdf_genere.exists():
-            os.startfile(self.pdf_genere)
+            if hasattr(os, "startfile"):
+                os.startfile(self.pdf_genere)
+            else:
+                webbrowser.open(self.pdf_genere.as_uri())
         else:
             messagebox.showwarning("PDF introuvable", "Aucun PDF genere n'est disponible.")
 

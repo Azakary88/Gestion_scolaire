@@ -1,8 +1,8 @@
 from pathlib import Path
 import math
+import os
 import re
-import shutil
-from datetime import datetime
+from datetime import date, datetime
 import unicodedata
 
 import pandas as pd
@@ -13,18 +13,20 @@ from reportlab.pdfgen import canvas
 
 try:
     from docx import Document
+    from docx.enum.section import WD_ORIENT
     from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
-    from docx.shared import RGBColor
-    from docx.shared import Pt
+    from docx.shared import Inches, Pt, RGBColor
 except ModuleNotFoundError:
     Document = None
+    WD_ORIENT = None
     WD_CELL_VERTICAL_ALIGNMENT = None
     WD_ALIGN_PARAGRAPH = None
     OxmlElement = None
     qn = None
+    Inches = None
     RGBColor = None
     Pt = None
 
@@ -48,7 +50,7 @@ COLONNE_AGE = "Age"
 COLONNE_SCOLARITE = "Scolarité"
 COLONNES_PHOTO_POSSIBLES = ["Photo", "Photo eleve", "Photo élève", "Image", "Chemin photo"]
 MATIERES = [
-    {"libelle": "Exercices d'observation", "colonne": "Exercices d'obsevation"},
+    {"libelle": "Exercices d'observation", "colonne": "Exercices d'observation"},
     {"libelle": "Expression orale", "colonne": "Expression\n orale"},
     {"libelle": "Récit / Chant", "colonne": "Recit/\nchant"},
     {"libelle": "Lecture", "colonne": "Lecture"},
@@ -85,23 +87,47 @@ def slugifier(texte):
 
 def trouver_colonne(colonnes, nom_attendu):
     attendu = normaliser_nom_colonne(nom_attendu)
+    alias = {
+        normaliser_nom_colonne("Exercices d'observation"): {
+            normaliser_nom_colonne("Exercices d'obsevation"),
+        },
+    }
+    acceptes = {attendu} | alias.get(attendu, set())
     for colonne in colonnes:
-        if normaliser_nom_colonne(colonne) == attendu:
+        if normaliser_nom_colonne(colonne) in acceptes:
             return colonne
     return None
+
+def trouver_colonne_identifiant(colonnes):
+    for attendu in ("Matricule", "ID élève", "Identifiant", "Code élève"):
+        trouvee = trouver_colonne(colonnes, attendu)
+        if trouvee is not None:
+            return trouvee
+    return None
+
+
+def cle_eleve(eleve, colonne_nom, colonne_identifiant=None):
+    if colonne_identifiant is not None:
+        identifiant = eleve.get(colonne_identifiant, "")
+        if pd.notna(identifiant) and str(identifiant).strip():
+            return "id:" + normaliser_nom_colonne(identifiant)
+    return "nom:" + normaliser_nom_colonne(eleve[colonne_nom])
+
 
 def lister_feuilles(fichier_excel):
     chemin = Path(fichier_excel)
     if not chemin.exists():
         raise ValidationErreur(f"Fichier Excel introuvable : {chemin.resolve()}")
-    return pd.ExcelFile(chemin).sheet_names
+    with pd.ExcelFile(chemin) as workbook:
+        return workbook.sheet_names
 
 def charger_notes(fichier_excel=FICHIER_EXCEL, feuille=FEUILLE):
     chemin = Path(fichier_excel)
     if not chemin.exists():
         raise ValidationErreur(f"Fichier Excel introuvable : {chemin.resolve()}")
     try:
-        return pd.read_excel(chemin, sheet_name=feuille)
+        df = pd.read_excel(chemin, sheet_name=feuille)
+        return df.dropna(how="all").reset_index(drop=True)
     except Exception as exc:
         raise ValidationErreur(f"Impossible de lire le fichier Excel : {exc}") from exc
 
@@ -146,6 +172,17 @@ def valider_donnees(df):
         erreurs.append("Moyenne absente ou non numerique aux lignes : " + ", ".join(str(i + 2) for i in df.index[moyenne.isna()]) + ".")
     if rang.isna().any():
         erreurs.append("Rang absent ou non numerique aux lignes : " + ", ".join(str(i + 2) for i in df.index[rang.isna()]) + ".")
+    notes_hors_limites = ((notes < 0) | (notes > 10)).any(axis=1)
+    if notes_hors_limites.any():
+        erreurs.append("Notes hors de l'intervalle 0-10 aux lignes : " + ", ".join(str(i + 2) for i in df.index[notes_hors_limites]) + ".")
+    for libelle, serie, minimum, maximum in [
+        ("Total", total, 0, 10 * len(MATIERES)),
+        ("Moyenne", moyenne, 0, 10),
+        ("Rang", rang, 1, len(df)),
+    ]:
+        hors_limites = ((serie < minimum) | (serie > maximum)).fillna(False)
+        if hors_limites.any():
+            erreurs.append(f"{libelle} hors limites aux lignes : " + ", ".join(str(i + 2) for i in df.index[hors_limites]) + ".")
     total_calcule = notes.fillna(0).sum(axis=1)
     total_different = (total_calcule.round(6) != total.round(6)) & ~total.isna()
     if total_different.any():
@@ -366,39 +403,82 @@ def generer_bulletins_trimestre(fichier_excel, feuille, libelle_trimestre, dossi
 def extraire_resultats_trimestre(fichier_excel, feuille, code):
     df = charger_notes(fichier_excel, feuille)
     correspondances, avertissements = valider_donnees(df)
+    colonne_nom = correspondances[COLONNE_NOM]
+    colonne_id = trouver_colonne_identifiant(df.columns)
     lignes = []
     for _, eleve in df.iterrows():
-        nom = str(eleve[correspondances[COLONNE_NOM]]).strip()
-        lignes.append({"cle": normaliser_nom_colonne(nom), "nom": nom, f"total_{code}": pd.to_numeric(eleve[correspondances[COLONNE_TOTAL]], errors="coerce"), f"moyenne_{code}": pd.to_numeric(eleve[correspondances[COLONNE_MOYENNE]], errors="coerce"), f"rang_{code}": pd.to_numeric(eleve[correspondances[COLONNE_RANG]], errors="coerce"), f"observation_{code}": str(eleve[correspondances[COLONNE_OBSERVATION]]).strip()})
+        nom = str(eleve[colonne_nom]).strip()
+        lignes.append({
+            "cle": cle_eleve(eleve, colonne_nom, colonne_id),
+            "nom": nom,
+            f"total_{code}": pd.to_numeric(eleve[correspondances[COLONNE_TOTAL]], errors="coerce"),
+            f"moyenne_{code}": pd.to_numeric(eleve[correspondances[COLONNE_MOYENNE]], errors="coerce"),
+            f"rang_{code}": pd.to_numeric(eleve[correspondances[COLONNE_RANG]], errors="coerce"),
+            f"observation_{code}": str(eleve[correspondances[COLONNE_OBSERVATION]]).strip(),
+        })
     return pd.DataFrame(lignes), avertissements
+
+
+def _verifier_cles_uniques(df, description):
+    doublons = df["cle"].duplicated(keep=False)
+    if doublons.any():
+        colonne_nom = "nom" if "nom" in df.columns else "nom_complet"
+        noms = df.loc[doublons, colonne_nom].astype(str).drop_duplicates().tolist()
+        resume = ", ".join(noms[:5])
+        if len(noms) > 5:
+            resume += ", …"
+        raise ValidationErreur(
+            f"Identifiant ou nom d'élève ambigu dans {description} : {resume}. "
+            "Ajoutez une colonne Matricule/Identifiant unique au classeur."
+        )
+
 
 def construire_bilan_annuel(fichier_excel, selections):
     bilan, avertissements = None, []
     for code, feuille in selections:
         donnees, warns = extraire_resultats_trimestre(fichier_excel, feuille, code)
+        _verifier_cles_uniques(donnees, f"la feuille {feuille!r}")
         avertissements.extend([f"{code} : {w}" for w in warns])
-        bilan = donnees if bilan is None else bilan.merge(donnees, on=["cle", "nom"], how="outer")
+        donnees = donnees.rename(columns={"nom": f"nom_{code}"})
+        bilan = donnees if bilan is None else bilan.merge(donnees, on="cle", how="outer")
     if bilan is None or bilan.empty:
-        raise ValidationErreur("Aucune donnee trimestrielle valide pour le bilan annuel.")
+        raise ValidationErreur("Aucune donnée trimestrielle valide pour le bilan annuel.")
+
+    colonnes_noms = [col for col in bilan.columns if col.startswith("nom_")]
+    bilan["nom"] = bilan[colonnes_noms].bfill(axis=1).iloc[:, 0]
+    bilan = bilan.drop(columns=colonnes_noms)
     colonnes_moyennes = [f"moyenne_{code}" for code, _ in selections]
-    bilan["moyenne_annuelle"] = bilan[colonnes_moyennes].mean(axis=1, skipna=True)
+    bilan["moyenne_annuelle"] = bilan[colonnes_moyennes].mean(axis=1, skipna=False)
+    for code, _ in selections:
+        absents = int(bilan[f"moyenne_{code}"].isna().sum())
+        if absents:
+            avertissements.append(f"{absents} élève(s) n'ont pas de moyenne pour {libelle_periode_annuelle(code)}.")
     bilan["rang_annuel"] = bilan["moyenne_annuelle"].rank(method="min", ascending=False).astype("Int64")
-    bilan["observation_annuelle"] = bilan["moyenne_annuelle"].apply(lambda m: "Validé" if pd.notna(m) and m >= 5 else "Non validé")
+    bilan["observation_annuelle"] = bilan["moyenne_annuelle"].apply(
+        lambda m: "" if pd.isna(m) else ("Validé" if m >= 5 else "Non validé")
+    )
     return bilan.sort_values(["rang_annuel", "nom"], na_position="last").reset_index(drop=True), avertissements
 
+
 def libelle_periode_annuelle(code):
+    normalise = normaliser_nom_colonne(code)
     correspondances = {
-        "T1": "1er Trimestre",
-        "1er Trimestre": "1er Trimestre",
-        "PREMIER TRIMESTRE": "1er Trimestre",
-        "T2": "2eme Trimestre",
-        "2eme Trimestre": "2eme Trimestre",
-        "DEUXIEME TRIMESTRE": "2eme Trimestre",
-        "T3": "3eme Trimestre",
-        "3eme Trimestre": "3eme Trimestre",
-        "TROISIEME TRIMESTRE": "3eme Trimestre",
+        "t1": "1er Trimestre",
+        "1er trimestre": "1er Trimestre",
+        "premier trimestre": "1er Trimestre",
+        "moyenne du 1er trimestre": "1er Trimestre",
+        "t2": "2eme Trimestre",
+        "2eme trimestre": "2eme Trimestre",
+        "deuxieme trimestre": "2eme Trimestre",
+        "moyenne du 2e trimestre": "2eme Trimestre",
+        "moyenne du 2eme trimestre": "2eme Trimestre",
+        "t3": "3eme Trimestre",
+        "3eme trimestre": "3eme Trimestre",
+        "troisieme trimestre": "3eme Trimestre",
+        "moyenne du 3e trimestre": "3eme Trimestre",
+        "moyenne du 3eme trimestre": "3eme Trimestre",
     }
-    return correspondances.get(str(code).strip(), str(code).strip())
+    return correspondances.get(normalise, str(code).strip())
 
 def decision_conseil_annuelle(moyenne, classe):
     classe_texte = str(classe or "").replace("CLASSE DE ", "").strip().upper()
@@ -412,7 +492,9 @@ def decision_conseil_annuelle(moyenne, classe):
         "CM1": "CM2",
         "CM2": "6e",
     }.get(classe_actuelle, "classe supérieure")
-    if pd.notna(moyenne) and moyenne >= 5:
+    if pd.isna(moyenne):
+        return "Décision à compléter"
+    if moyenne >= 5:
         return f"Passe au {classe_suivante}"
     return f"Redouble au {classe_actuelle}"
 
@@ -438,12 +520,15 @@ def generer_bulletins_annuels(fichier_excel, selections, dossier_sortie, annee=A
             if index % 2 == 0:
                 c.setFillColor(GRIS_CLAIR); c.roundRect(25, y - 5, largeur - 50, 18, 3, stroke=0, fill=1)
             c.setFillColor(GRIS_TEXTE); c.setFont("Helvetica", 9.5)
-            c.drawString(35, y, libelle_periode_annuelle(code)); c.drawRightString(175, y, format_nombre(eleve.get(f"moyenne_{code}"), 2)); c.drawRightString(250, y, format_nombre(eleve.get(f"rang_{code}"))); c.drawRightString(largeur - 35, y, str(eleve.get(f"observation_{code}", "")))
+            observation = eleve.get(f"observation_{code}", "")
+            observation = "" if pd.isna(observation) else str(observation)
+            c.drawString(35, y, libelle_periode_annuelle(code)); c.drawRightString(175, y, format_nombre(eleve.get(f"moyenne_{code}"), 2)); c.drawRightString(250, y, format_nombre(eleve.get(f"rang_{code}"))); c.drawRightString(largeur - 35, y, observation)
             y -= 20
         y -= 20; w = (largeur - 58) / 2
         dessiner_badge(c, 25, y, w, "MOYENNE ANNUELLE", format_nombre(eleve["moyenne_annuelle"], 2), BLEU)
         dessiner_badge(c, 33 + w, y, w, "RANG ANNUEL", format_nombre(eleve["rang_annuel"]), VERT)
-        y -= 34; decision = decision_conseil_annuelle(eleve["moyenne_annuelle"], classe); couleur = VERT if str(decision).lower().startswith("passe") else ROUGE
+        y -= 34; decision = decision_conseil_annuelle(eleve["moyenne_annuelle"], classe)
+        couleur = VERT if decision.lower().startswith("passe") else ROUGE if decision.lower().startswith("redouble") else GRIS_TEXTE
         c.setStrokeColor(couleur); c.setFillColor(BLANC); c.roundRect(25, y - 18, largeur - 50, 30, 6, stroke=1, fill=1)
         c.setFillColor(BLEU_FONCE); c.setFont("Helvetica-Bold", 8.4); c.drawString(36, y, "Décision du Conseil des Professeurs :")
         c.setFillColor(couleur); c.setFont("Helvetica-Bold", 9.4); c.drawRightString(largeur - 36, y, decision)
@@ -545,7 +630,7 @@ def _split_nom_prenoms(nom_complet):
 
 def _decision_fin_annee(moyenne):
     if pd.isna(moyenne):
-        return ""
+        return "À compléter"
     return "Promu" if moyenne >= 5 else "Autorisé à redoubler"
 
 def _couleur_cellule(cell):
@@ -567,60 +652,91 @@ def _style_cellule(cell):
     }
 
 def _couleurs_feuille(fichier_excel, feuille):
+    workbook = None
     try:
         import openpyxl
-        wb = openpyxl.load_workbook(fichier_excel, data_only=True)
-        ws = wb[feuille]
+        workbook = openpyxl.load_workbook(fichier_excel, data_only=True)
+        ws = workbook[feuille]
+        headers = {normaliser_nom_colonne(cell.value): idx for idx, cell in enumerate(ws[1], start=1)}
+        nom_idx = headers.get(normaliser_nom_colonne(COLONNE_NOM))
+        if not nom_idx:
+            return {}
+
+        wanted = {
+            "nom": COLONNE_NOM,
+            "sexe": COLONNE_SEXE,
+            "age": COLONNE_AGE,
+            "scolarite": COLONNE_SCOLARITE,
+            "moyenne": COLONNE_MOYENNE,
+            "rang": COLONNE_RANG,
+            "observation": COLONNE_OBSERVATION,
+        }
+        idxs = {key: headers.get(normaliser_nom_colonne(col)) for key, col in wanted.items()}
+        result = {}
+        for row in range(2, ws.max_row + 1):
+            nom = ws.cell(row, nom_idx).value
+            if not nom:
+                continue
+            cle = normaliser_nom_colonne(nom)
+            result[cle] = {
+                key: _style_cellule(ws.cell(row, idx))
+                for key, idx in idxs.items()
+                if idx
+            }
+        return result
     except Exception:
         return {}
+    finally:
+        if workbook is not None:
+            workbook.close()
 
-    headers = {normaliser_nom_colonne(cell.value): idx for idx, cell in enumerate(ws[1], start=1)}
-    nom_idx = headers.get(normaliser_nom_colonne(COLONNE_NOM))
-    if not nom_idx:
-        return {}
+def _code_trimestre(code):
+    libelle = libelle_periode_annuelle(code)
+    codes = {"1er Trimestre": "T1", "2eme Trimestre": "T2", "3eme Trimestre": "T3"}
+    resultat = codes.get(libelle)
+    if resultat is None:
+        raise ValidationErreur(f"Période trimestrielle inconnue : {code}.")
+    return resultat
 
-    wanted = {
-        "nom": COLONNE_NOM,
-        "sexe": COLONNE_SEXE,
-        "age": COLONNE_AGE,
-        "scolarite": COLONNE_SCOLARITE,
-        "moyenne": COLONNE_MOYENNE,
-        "rang": COLONNE_RANG,
-        "observation": COLONNE_OBSERVATION,
-    }
-    idxs = {key: headers.get(normaliser_nom_colonne(col)) for key, col in wanted.items()}
-    result = {}
-    for row in range(2, ws.max_row + 1):
-        nom = ws.cell(row, nom_idx).value
-        if not nom:
-            continue
-        cle = normaliser_nom_colonne(nom)
-        result[cle] = {
-            key: _style_cellule(ws.cell(row, idx))
-            for key, idx in idxs.items()
-            if idx
-        }
-    return result
 
 def _donnees_proposition(fichier_excel, feuilles):
-    if isinstance(feuilles, str):
+    single_sheet = isinstance(feuilles, str)
+    if single_sheet:
         feuilles = [("T3", feuilles)]
+    if not feuilles:
+        raise ValidationErreur("Sélectionnez au moins une feuille trimestrielle.")
+
+    selections = []
+    codes_vus = set()
+    for code, feuille in feuilles:
+        code = _code_trimestre(code)
+        if code in codes_vus:
+            raise ValidationErreur(f"La période {code} est sélectionnée plusieurs fois.")
+        if not isinstance(feuille, str) or not feuille.strip():
+            raise ValidationErreur(f"Aucune feuille sélectionnée pour {code}.")
+        codes_vus.add(code)
+        selections.append((code, feuille))
+    if not single_sheet and codes_vus != {"T1", "T2", "T3"}:
+        raise ValidationErreur("La proposition de fin d'année exige les feuilles T1, T2 et T3.")
 
     frames = {}
     avertissements = []
-    for code, feuille in feuilles:
+    for code, feuille in selections:
         df = charger_notes(fichier_excel, feuille)
         correspondances, warns = valider_donnees(df)
         couleurs = _couleurs_feuille(fichier_excel, feuille)
         avertissements.extend([f"{code} : {w}" for w in warns])
+        colonne_nom = correspondances[COLONNE_NOM]
+        colonne_id = trouver_colonne_identifiant(df.columns)
         sexe_col = trouver_colonne(df.columns, COLONNE_SEXE)
         age_col = trouver_colonne(df.columns, COLONNE_AGE)
         scolarite_col = trouver_colonne(df.columns, COLONNE_SCOLARITE)
         lignes = []
         for _, eleve in df.iterrows():
-            nom = str(eleve[correspondances[COLONNE_NOM]]).strip()
-            cle = normaliser_nom_colonne(nom)
-            style = couleurs.get(cle, {})
+            nom = str(eleve[colonne_nom]).strip()
+            cle = cle_eleve(eleve, colonne_nom, colonne_id)
+            # Style lookup remains name-based because it comes from the source worksheet.
+            style = couleurs.get(normaliser_nom_colonne(nom), {})
             lignes.append({
                 "cle": cle,
                 "nom_complet": nom,
@@ -632,40 +748,40 @@ def _donnees_proposition(fichier_excel, feuilles):
                 "scolarite": "" if scolarite_col is None or pd.isna(eleve.get(scolarite_col, "")) else fmt_nombre_docx(eleve.get(scolarite_col), 0),
                 "style_ligne": style.get("nom") or style.get("sexe") or style.get("age") or style.get("scolarite") or style.get("moyenne") or style.get("observation") or {},
             })
-        frames[code] = pd.DataFrame(lignes)
+        frame = pd.DataFrame(lignes)
+        _verifier_cles_uniques(frame.rename(columns={"nom_complet": "nom"}), f"la feuille {feuille!r}")
+        frames[code] = frame
 
-    if not frames:
+    bilan = None
+    for code, frame in frames.items():
+        suffixes = {column: f"{column}_{code}" for column in ["nom_complet", "sexe", "age", "scolarite", "style_ligne"]}
+        term_frame = frame.rename(columns=suffixes)
+        bilan = term_frame if bilan is None else bilan.merge(term_frame, on="cle", how="outer")
+
+    if bilan is None or bilan.empty:
         raise ValidationErreur("Aucune donnée disponible pour la proposition de fin d'année.")
 
-    base_code = "T3" if "T3" in frames else list(frames.keys())[-1]
-    bilan = frames[base_code].copy()
-    for code, donnees in frames.items():
-        if code == base_code:
+    for champ in ["nom_complet", "sexe", "age", "scolarite", "style_ligne"]:
+        colonnes = [f"{champ}_{code}" for code in ["T3", "T2", "T1"] if f"{champ}_{code}" in bilan.columns]
+        if not colonnes:
             continue
-        cols = ["cle", f"moyenne_{code}", f"style_moyenne_{code}", f"observation_{code}", "sexe", "age", "scolarite", "style_ligne"]
-        bilan = bilan.merge(donnees[cols], on="cle", how="left", suffixes=("", f"_{code}"))
-        for champ in ["sexe", "age", "scolarite"]:
-            champ_cols = [col for col in bilan.columns if col == champ or col.startswith(f"{champ}_")]
-            bilan[champ] = bilan[champ_cols].bfill(axis=1).iloc[:, 0].fillna("")
-            bilan = bilan.drop(columns=[col for col in champ_cols if col != champ], errors="ignore")
-        style_cols = [col for col in bilan.columns if col == "style_ligne" or col.startswith("style_ligne_")]
-        bilan["style_ligne"] = bilan[style_cols].bfill(axis=1).iloc[:, 0]
-        bilan = bilan.drop(columns=[col for col in style_cols if col != "style_ligne"], errors="ignore")
+        valeurs = bilan[colonnes[0]]
+        for colonne in colonnes[1:]:
+            valeurs = valeurs.combine_first(bilan[colonne])
+        bilan[champ] = valeurs
+        bilan = bilan.drop(columns=colonnes)
 
-    if bilan.empty:
-        raise ValidationErreur("Aucune donnée disponible pour la proposition de fin d'année.")
-
-    codes = [code for code, _ in feuilles]
     for code in ["T1", "T2", "T3"]:
-        col = f"moyenne_{code}"
-        if col not in bilan.columns:
-            bilan[col] = pd.NA
-    bilan["moyenne_generale"] = bilan[[f"moyenne_{code}" for code in ["T1", "T2", "T3"]]].mean(axis=1, skipna=True)
+        moyenne_col = f"moyenne_{code}"
+        if moyenne_col not in bilan.columns:
+            bilan[moyenne_col] = pd.NA
+        absents = int(bilan[moyenne_col].isna().sum())
+        if absents:
+            avertissements.append(f"{absents} élève(s) n'ont pas de moyenne pour {libelle_periode_annuelle(code)}.")
+    bilan["moyenne_generale"] = bilan[[f"moyenne_{code}" for code in ["T1", "T2", "T3"]]].mean(axis=1, skipna=False)
     bilan["rang_general"] = bilan["moyenne_generale"].rank(method="min", ascending=False).astype("Int64")
-    bilan["observation_finale"] = bilan.apply(
-        lambda row: row.get("observation_T3", "") if pd.notna(row.get("observation_T3", "")) and str(row.get("observation_T3", "")).strip()
-        else ("Validé" if pd.notna(row["moyenne_generale"]) and row["moyenne_generale"] >= 5 else "Non validé"),
-        axis=1,
+    bilan["observation_finale"] = bilan["moyenne_generale"].apply(
+        lambda moyenne: "" if pd.isna(moyenne) else ("Validé" if moyenne >= 5 else "Non validé")
     )
     bilan = bilan.sort_values(["rang_general", "nom_complet"], na_position="last").reset_index(drop=True)
     return bilan, avertissements
@@ -680,7 +796,7 @@ def generer_proposition_fin_annee(
     ecole="NAMISSIGUIMA B",
     classe="CP2 A",
     lieu="NAMISSIGUIMA",
-    date_document="19 mai 2026",
+    date_document=None,
 ):
     if Document is None:
         raise ValidationErreur(
@@ -688,31 +804,48 @@ def generer_proposition_fin_annee(
             "Lancez l'application avec lancer_app.bat ou installez python-docx."
         )
 
-    modele = Path(modele_docx) if modele_docx else Path(r"C:\Users\Abdoulaye MAIGA\Documents\PROPOSITION DE FIN D'ANNEE CP2 A.docx")
-    if not modele.exists():
+    mode = modele_docx or os.environ.get("GESTION_SCOLAIRE_MODELE_PROPOSITION")
+    modele = Path(mode).expanduser() if mode else None
+    if modele is not None and not modele.is_file():
         raise ValidationErreur(f"Modèle Word introuvable : {modele}")
+    if date_document is None:
+        mois = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
+        aujourd_hui = date.today()
+        date_document = f"{aujourd_hui.day} {mois[aujourd_hui.month - 1]} {aujourd_hui.year}"
 
+    bilan, avertissements = _donnees_proposition(fichier_excel, feuille)
     dossier_sortie = Path(dossier_sortie)
     dossier_sortie.mkdir(parents=True, exist_ok=True)
     suffixe = datetime.now().strftime("%Y%m%d_%H%M%S")
-    sortie = dossier_sortie / f"proposition_fin_annee_2026_{suffixe}.docx"
-    shutil.copyfile(modele, sortie)
+    sortie = dossier_sortie / f"proposition_fin_annee_{slugifier(annee)}_{suffixe}.docx"
+    doc = Document(modele) if modele is not None else Document()
 
-    bilan, avertissements = _donnees_proposition(fichier_excel, feuille)
-
-    doc = Document(sortie)
-    entetes = {
-        0: f"Circonscription d’Education de Base de {ceb}\tAnnée scolaire {annee}",
-        1: f"Ecole Primaire Publique de {ecole}                                                                       Classe : {classe}",
-        6: f"Fait à {lieu} le {date_document}",
-    }
-    for index, texte in entetes.items():
-        if index < len(doc.paragraphs):
-            paragraph = doc.paragraphs[index]
-            paragraph.text = texte
-            for run in paragraph.runs:
-                run.font.size = Pt(10)
-                run.bold = index in (0, 1)
+    if modele is not None:
+        entetes = {
+            0: f"Circonscription d’Education de Base de {ceb}\tAnnée scolaire {annee}",
+            1: f"Ecole Primaire Publique de {ecole}                                                                       Classe : {classe}",
+            6: f"Fait à {lieu} le {date_document}",
+        }
+        for index, texte in entetes.items():
+            if index < len(doc.paragraphs):
+                paragraph = doc.paragraphs[index]
+                paragraph.text = texte
+                for run in paragraph.runs:
+                    run.font.size = Pt(10)
+                    run.bold = index in (0, 1)
+    else:
+        section = doc.sections[0]
+        section.orientation = WD_ORIENT.LANDSCAPE
+        section.page_width = Inches(11)
+        section.page_height = Inches(8.5)
+        section.top_margin = Inches(0.45)
+        section.bottom_margin = Inches(0.45)
+        section.left_margin = Inches(0.35)
+        section.right_margin = Inches(0.35)
+        doc.add_heading("PROPOSITION DE FIN D'ANNÉE", level=1)
+        doc.add_paragraph(f"Circonscription d’Éducation de Base de {ceb} — Année scolaire {annee}")
+        doc.add_paragraph(f"École : {ecole} — Classe : {classe}")
+        doc.add_paragraph(f"Fait à {lieu} le {date_document}")
 
     lignes = []
     for index, eleve in bilan.iterrows():
@@ -738,27 +871,45 @@ def generer_proposition_fin_annee(
         ])
 
     ligne_index = 0
-    for table_index in [0, 1, 2, 3]:
-        if table_index >= len(doc.tables):
-            break
-        table = doc.tables[table_index]
-        start_row = 2 if table_index == 0 else 0
-        for row_index in range(start_row, len(table.rows)):
+    if modele is None:
+        headers = ["N°", "Nom", "Prénoms", "Sexe", "Âge", "Scolarité", "T1", "T2", "T3", "Moyenne", "Rang", "Décision", "Observation"]
+        table = doc.add_table(rows=1, cols=len(headers))
+        table.style = "Table Grid"
+        for column, label in enumerate(headers):
+            _docx_set_cell(table.rows[0].cells[column], label, size=6.2, bold=True)
+            if OxmlElement is not None and qn is not None:
+                shading = OxmlElement("w:shd")
+                shading.set(qn("w:fill"), "D9E2EC")
+                table.rows[0].cells[column]._tc.get_or_add_tcPr().append(shading)
+        for values in lignes:
+            row = table.add_row()
+            for column, value in enumerate(values):
+                alignment = WD_ALIGN_PARAGRAPH.LEFT if column in (1, 2) else WD_ALIGN_PARAGRAPH.CENTER
+                _docx_set_cell(row.cells[column], value, size=6.2 if column in (1, 2, 11, 12) else 6.6, align=alignment)
+        ligne_index = len(lignes)
+        doc.add_paragraph()
+    else:
+        for table_index in [0, 1, 2, 3]:
+            if table_index >= len(doc.tables):
+                break
+            table = doc.tables[table_index]
+            start_row = 2 if table_index == 0 else 0
+            for row_index in range(start_row, len(table.rows)):
+                if ligne_index >= len(lignes):
+                    break
+                for col_index, valeur in enumerate(lignes[ligne_index]):
+                    _docx_set_cell(table.cell(row_index, col_index), valeur, size=6.6 if col_index in [1, 2, 11, 12] else 7)
+                ligne_index += 1
             if ligne_index >= len(lignes):
                 break
-            for col_index, valeur in enumerate(lignes[ligne_index]):
-                _docx_set_cell(table.cell(row_index, col_index), valeur, size=6.6 if col_index in [1, 2, 11, 12] else 7)
-            ligne_index += 1
-        if ligne_index >= len(lignes):
-            break
 
-    if ligne_index < len(lignes) and len(doc.tables) > 3:
-        table = doc.tables[3]
-        while ligne_index < len(lignes):
-            row = table.add_row()
-            for col_index, valeur in enumerate(lignes[ligne_index]):
-                _docx_set_cell(row.cells[col_index], valeur, size=6.6 if col_index in [1, 2, 11, 12] else 7)
-            ligne_index += 1
+        if ligne_index < len(lignes) and len(doc.tables) > 3:
+            table = doc.tables[3]
+            while ligne_index < len(lignes):
+                row = table.add_row()
+                for col_index, valeur in enumerate(lignes[ligne_index]):
+                    _docx_set_cell(row.cells[col_index], valeur, size=6.6 if col_index in [1, 2, 11, 12] else 7)
+                ligne_index += 1
 
     effectif = len(bilan)
     promus = int((bilan["moyenne_generale"] >= 5).sum())
@@ -775,6 +926,13 @@ def generer_proposition_fin_annee(
         inspecteur = doc.tables[5]
         _docx_set_cell(inspecteur.cell(3, 2), promus, size=8, bold=True)
         _docx_set_cell(inspecteur.cell(3, 5), redoublants, size=8, bold=True)
+
+    if modele is None:
+        non_evalues = int(bilan["moyenne_generale"].isna().sum())
+        doc.add_paragraph(
+            f"Effectif : {effectif} | Promus : {promus} | "
+            f"Autorisés à redoubler : {redoublants} | À compléter : {non_evalues}"
+        )
 
     for table in doc.tables:
         for row in table.rows:
