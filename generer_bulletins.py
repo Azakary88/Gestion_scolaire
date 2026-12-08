@@ -11,6 +11,7 @@ from reportlab.lib.pagesizes import A4, A5, landscape
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
+DOCX_IMPORT_ERROR = None
 try:
     from docx import Document
     from docx.enum.section import WD_ORIENT
@@ -19,7 +20,10 @@ try:
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Inches, Pt, RGBColor
-except ModuleNotFoundError:
+except ImportError as exc:
+    # Keep PDF and database features usable if the optional Word stack is
+    # missing or Windows blocks the lxml native extension (DLL/.pyd).
+    DOCX_IMPORT_ERROR = exc
     Document = None
     WD_ORIENT = None
     WD_CELL_VERTICAL_ALIGNMENT = None
@@ -799,9 +803,12 @@ def generer_proposition_fin_annee(
     date_document=None,
 ):
     if Document is None:
+        detail = f" Détail technique : {DOCX_IMPORT_ERROR}." if DOCX_IMPORT_ERROR else ""
         raise ValidationErreur(
-            "Le module python-docx n'est pas installé dans ce Python. "
-            "Lancez l'application avec lancer_app.bat ou installez python-docx."
+            "La génération Word est indisponible : python-docx/lxml ne peut pas être chargé. "
+            "Vérifiez l'installation des dépendances et, sous Windows, l'autorisation de charger "
+            "l'extension native lxml par la stratégie de sécurité."
+            + detail
         )
 
     mode = modele_docx or os.environ.get("GESTION_SCOLAIRE_MODELE_PROPOSITION")

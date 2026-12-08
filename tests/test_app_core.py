@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -96,6 +98,15 @@ class ExcelAndAnnualTests(unittest.TestCase):
         )
 
     def test_proposal_generates_without_a_machine_specific_template(self):
+        if bulletins.Document is None:
+            with self.assertRaisesRegex(bulletins.ValidationErreur, "génération Word est indisponible"):
+                bulletins.generer_proposition_fin_annee(
+                    self.workbook,
+                    [("T1", "T1"), ("T2", "T2"), ("T3", "T3")],
+                    self.root / "output",
+                )
+            return
+
         result = bulletins.generer_proposition_fin_annee(
             self.workbook,
             [("T1", "T1"), ("T2", "T2"), ("T3", "T3")],
@@ -203,6 +214,34 @@ class WebSafetyTests(unittest.TestCase):
         for term in ("1er Trimestre", "2eme Trimestre", "3eme Trimestre"):
             self.assertIn(f"generate('trimester','{term}')", web_app.HTML)
             self.assertNotIn(f"generate('trimester',' {term}')", web_app.HTML)
+
+    def test_web_app_loads_when_optional_docx_backend_is_blocked(self):
+        script = r"""
+import builtins
+real_import = builtins.__import__
+def block_docx(name, *args, **kwargs):
+    if name == "docx" or name.startswith("docx."):
+        raise ImportError("simulated blocked lxml extension")
+    return real_import(name, *args, **kwargs)
+builtins.__import__ = block_docx
+import generer_bulletins as bulletins
+import web_app
+assert bulletins.Document is None
+try:
+    bulletins.generer_proposition_fin_annee("absent.xlsx", [], "out")
+except bulletins.ValidationErreur as exc:
+    assert "génération Word est indisponible" in str(exc)
+else:
+    raise AssertionError("expected a clear Word dependency error")
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_path_is_confined_to_an_explicit_root(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -31,6 +31,14 @@ Sous Windows, `lancer_app.bat` utilise `.venv` s'il existe. L'interface web s'ou
 
 Si l'installation sous Windows essaie de compiler `pandas` et échoue, vérifiez `py -0p`, supprimez l'environnement `.venv` créé avec la mauvaise version, puis recréez-le avec `py -3.11 -m venv .venv`.
 
+Si Python affiche ensuite `DLL load failed` en important `lxml`, Windows bloque une extension native utilisée pour les documents Word. Les fonctions PDF et base de données restent disponibles; la génération Word affichera une erreur explicite. Vérifiez l'import avec :
+
+```powershell
+.\.venv\Scripts\python.exe -c "import lxml.etree; print('lxml OK')"
+```
+
+Si Windows bloque encore le fichier `.pyd`, demandez à l'administrateur système de vérifier la stratégie de contrôle d'application plutôt que de la désactiver.
+
 L'interface Tkinter historique reste disponible avec `python interface_bulletins.py`.
 
 ## Utilisation et données
