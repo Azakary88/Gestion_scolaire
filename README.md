@@ -4,21 +4,32 @@ Application locale de saisie des élèves et des notes, d'import/export Excel et
 
 ## Installation
 
-Python 3.10 ou plus récent est requis.
+Python **3.11 64 bits** est la version testée et recommandée. Avec Python 3.15 et la version de pandas fixée dans `requirements.txt`, `pip` peut ne pas trouver de paquet binaire compatible et tenter une compilation native, bloquée dans certains environnements Windows. Utilisez Python 3.11 pour cette version de l'application.
+
+Windows PowerShell :
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Linux/macOS :
 
 ```bash
-python -m venv .venv
-# Linux/macOS
+python3.11 -m venv .venv
 source .venv/bin/activate
-# Windows PowerShell : .venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-Sous Windows, `lancer_app.bat` démarre l'interface web. Elle s'ouvre sur `http://127.0.0.1:8013`. Sinon :
+Sous Windows, `lancer_app.bat` utilise `.venv` s'il existe. L'interface web s'ouvre sur `http://127.0.0.1:8013`. Vous pouvez aussi lancer directement :
 
-```bash
-python web_app.py
+```powershell
+.\.venv\Scripts\python.exe web_app.py
 ```
+
+Si l'installation sous Windows essaie de compiler `pandas` et échoue, vérifiez `py -0p`, supprimez l'environnement `.venv` créé avec la mauvaise version, puis recréez-le avec `py -3.11 -m venv .venv`.
 
 L'interface Tkinter historique reste disponible avec `python interface_bulletins.py`.
 
