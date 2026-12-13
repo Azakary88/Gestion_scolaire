@@ -55,7 +55,7 @@ def creer_classeur(path):
 
 CE1_SOURCE_HEADERS = [
     "Ecriture", "Dictée", "Vocabulaire", "Grammaire", "Conjugaison",
-    "Expression écrie", "ECP", "Opération", "Prblème", "Histoire",
+    "Expression écrie", "ECP", "Opération", "Problème", "Histoire",
     "Géographie", "Sciences", "Orthographe", "Dessin", "Anglais",
     "Lecture", "Récit/chant",
 ]
@@ -99,7 +99,8 @@ class ExcelAndAnnualTests(unittest.TestCase):
             "Exercices d'observation",
         )
         self.assertEqual(bulletins.trouver_colonne(["Expression écrite"], "Expression écrie"), "Expression écrite")
-        self.assertEqual(bulletins.trouver_colonne(["Problème"], "Prblème"), "Problème")
+        self.assertEqual(bulletins.trouver_colonne(["Prblème"], "Problème"), "Prblème")
+        self.assertEqual(bulletins.trouver_colonne(["Problème"], "Problème"), "Problème")
 
     def test_ce1_headers_validate_without_observation_and_use_17_subjects(self):
         workbook = self.root / "ce1.xlsx"
@@ -113,10 +114,10 @@ class ExcelAndAnnualTests(unittest.TestCase):
         self.assertEqual(warnings, [])
         self.assertEqual(correspondances["Écriture"], "Ecriture")
         self.assertEqual(correspondances["Expression écrie"], "Expression écrie")
-        self.assertEqual(correspondances["Prblème"], "Prblème")
+        self.assertEqual(correspondances["Problème"], "Problème")
         self.assertEqual(df.loc[0, "ECP"], 7)
         self.assertEqual(df.loc[0, "Opération"], 8)
-        self.assertEqual(df.loc[0, "Prblème"], 9)
+        self.assertEqual(df.loc[0, "Problème"], 9)
 
         self.assertEqual(len(bulletins.matieres_pour_classe("CE1 A")), 17)
         self.assertEqual(len(bulletins.matieres_pour_classe("CP2 A")), 11)
@@ -284,9 +285,9 @@ class DatabaseTests(unittest.TestCase):
             imported = school_db.notes_for_class("CE1 A", "1er Trimestre")[0]
             self.assertEqual(imported["notes"]["ECP"], "7")
             self.assertEqual(imported["notes"]["Opération"], "8")
-            self.assertEqual(imported["notes"]["Prblème"], "9")
+            self.assertEqual(imported["notes"]["Problème"], "9")
             edited_notes = dict(imported["notes"])
-            edited_notes.update({"ECP": 3, "Opération": 6, "Prblème": 4})
+            edited_notes.update({"ECP": 3, "Opération": 6, "Problème": 4})
             saved = school_db.save_notes("CE1 A", "1er Trimestre", [{
                 "id": imported["id"],
                 "notes": edited_notes,
@@ -295,7 +296,7 @@ class DatabaseTests(unittest.TestCase):
             saved_notes = school_db.notes_for_class("CE1 A", "1er Trimestre")[0]["notes"]
             self.assertEqual(saved_notes["ECP"], "3")
             self.assertEqual(saved_notes["Opération"], "6")
-            self.assertEqual(saved_notes["Prblème"], "4")
+            self.assertEqual(saved_notes["Problème"], "4")
 
             exported = school_db.export_excel("CE1 A")
             exported_df = bulletins.charger_notes(exported, "1er Trimestre")
@@ -305,7 +306,7 @@ class DatabaseTests(unittest.TestCase):
             self.assertNotIn(bulletins.COLONNE_OBSERVATION, exported_df.columns)
             self.assertEqual(exported_df.loc[0, "ECP"], 3)
             self.assertEqual(exported_df.loc[0, "Opération"], 6)
-            self.assertEqual(exported_df.loc[0, "Prblème"], 4)
+            self.assertEqual(exported_df.loc[0, "Problème"], 4)
         finally:
             school_db.EXPORTS = old_exports
 
@@ -469,7 +470,7 @@ class HttpIntegrationTests(unittest.TestCase):
                 stored = loaded_again["students"][0]["notes"]
                 self.assertEqual(stored["ECP"], "6")
                 self.assertEqual(stored["Opération"], "7")
-                self.assertEqual(stored["Prblème"], "8")
+                self.assertEqual(stored["Problème"], "8")
         finally:
             school_db.DATA_DIR = old_data_dir
             school_db.DB_PATH = old_db_path
@@ -492,7 +493,7 @@ class HttpIntegrationTests(unittest.TestCase):
             ce1_config = config["matieres"]
             self.assertIn("ECP", [matiere["colonne"] for matiere in ce1_config])
             self.assertIn("Opération", [matiere["colonne"] for matiere in ce1_config])
-            self.assertIn("Prblème", [matiere["colonne"] for matiere in ce1_config])
+            self.assertIn("Problème", [matiere["colonne"] for matiere in ce1_config])
 
             with tempfile.TemporaryDirectory() as temp:
                 output_dir = Path(temp) / "bulletins"
