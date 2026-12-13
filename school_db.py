@@ -145,6 +145,7 @@ def save_student(data):
         raise bulletins.ValidationErreur("Le nom et prénom sont obligatoires.")
     if len(classe) > 100 or len(nom) > 200:
         raise bulletins.ValidationErreur("La classe ou le nom dépasse la longueur maximale autorisée.")
+    bulletins.profil_matiere_pour_classe(classe)
 
     sexe = str(data.get("sexe") or "").strip().upper()
     if sexe not in {"", "F", "M"}:
@@ -225,6 +226,8 @@ def import_excel(fichier_excel, selections, classe):
     classe = str(classe or "").replace("CLASSE DE ", "").strip() or "Classe"
     if len(classe) > 100:
         raise bulletins.ValidationErreur("Le nom de classe est trop long.")
+    profil_classe = bulletins.profil_matiere_pour_classe(classe)
+    matieres_classe = bulletins.matieres_pour_classe(classe)
     imported_students = set()
     imported_notes = 0
 
@@ -235,7 +238,7 @@ def import_excel(fichier_excel, selections, classe):
             if trimestre not in TRIMESTRES:
                 raise bulletins.ValidationErreur(f"Trimestre inconnu : {trimestre}.")
             df = bulletins.charger_notes(fichier_excel, feuille)
-            correspondances, _ = bulletins.valider_donnees(df)
+            correspondances, _ = bulletins.valider_donnees(df, profil=profil_classe)
             seen_names = set()
             sexe_col = bulletins.trouver_colonne(df.columns, bulletins.COLONNE_SEXE)
             age_col = bulletins.trouver_colonne(df.columns, bulletins.COLONNE_AGE)
@@ -279,7 +282,7 @@ def import_excel(fichier_excel, selections, classe):
                     (classe, nom),
                 ).fetchone()
                 imported_students.add(student["id"])
-                for matiere in bulletins.MATIERES:
+                for matiere in matieres_classe:
                     source = correspondances[matiere["colonne"]]
                     note = eleve.get(source, "")
                     note_text = "" if pd.isna(note) else str(note).strip()
@@ -297,6 +300,7 @@ def import_excel(fichier_excel, selections, classe):
 
 def notes_for_class(classe, trimestre):
     init_db()
+    matieres = bulletins.matieres_pour_classe(classe)
     eleves = students(classe)
     with connection() as conn:
         for eleve in eleves:
@@ -305,7 +309,7 @@ def notes_for_class(classe, trimestre):
                 (eleve["id"], trimestre),
             ).fetchall()
             notes = {row["matiere"]: row["note"] for row in rows}
-            eleve["notes"] = {matiere["colonne"]: notes.get(matiere["colonne"], "") for matiere in bulletins.MATIERES}
+            eleve["notes"] = {matiere["colonne"]: notes.get(matiere["colonne"], "") for matiere in matieres}
     return eleves
 
 
@@ -331,6 +335,7 @@ def save_notes(classe, trimestre, rows):
         raise bulletins.ValidationErreur("Trimestre invalide.")
     if not isinstance(rows, list):
         raise bulletins.ValidationErreur("Liste des notes invalide.")
+    matieres = bulletins.matieres_pour_classe(classe)
     saved = 0
     with connection() as conn:
         for row in rows:
@@ -351,7 +356,7 @@ def save_notes(classe, trimestre, rows):
             notes = row.get("notes", {})
             if not isinstance(notes, dict):
                 raise bulletins.ValidationErreur("Notes invalides.")
-            for matiere in bulletins.MATIERES:
+            for matiere in matieres:
                 note = _validated_note(notes.get(matiere["colonne"], ""))
                 conn.execute(
                     """
@@ -367,9 +372,11 @@ def save_notes(classe, trimestre, rows):
 
 def export_excel(classe):
     init_db()
+    profil = bulletins.profil_matiere_pour_classe(classe)
+    matieres = bulletins.matieres_pour_classe(classe)
+    matiere_cols = [matiere["colonne"] for matiere in matieres]
     EXPORTS.mkdir(exist_ok=True)
     output = EXPORTS / f"{bulletins.slugifier(classe)}_base_notes.xlsx"
-    matiere_cols = [matiere["colonne"] for matiere in bulletins.MATIERES]
     all_students = students(classe)
     if not all_students:
         raise bulletins.ValidationErreur(f"Aucun élève inscrit pour la classe {classe}.")
@@ -397,20 +404,24 @@ def export_excel(classe):
                     row[bulletins.COLONNE_TOTAL] = None
                     row[bulletins.COLONNE_MOYENNE] = None
                     row[bulletins.COLONNE_RANG] = None
-                    row[bulletins.COLONNE_OBSERVATION] = None
+                    if profil == "CP2":
+                        row[bulletins.COLONNE_OBSERVATION] = None
                 else:
                     total = sum(0 if pd.isna(value) else float(value) for value in numeric_notes)
-                    moyenne = total / len(bulletins.MATIERES)
+                    moyenne = total / len(matieres)
                     row[bulletins.COLONNE_TOTAL] = total
                     row[bulletins.COLONNE_MOYENNE] = moyenne
                     row[bulletins.COLONNE_RANG] = None
-                    row[bulletins.COLONNE_OBSERVATION] = "Validé" if moyenne >= 5 else "Non validé"
+                    if profil == "CP2":
+                        row[bulletins.COLONNE_OBSERVATION] = "Validé" if moyenne >= 5 else "Non validé"
                 rows.append(row)
 
             df = pd.DataFrame(rows)
             df[bulletins.COLONNE_RANG] = df[bulletins.COLONNE_MOYENNE].rank(method="min", ascending=False).astype("Int64")
             columns = ["N°", bulletins.COLONNE_NOM, bulletins.COLONNE_SEXE, bulletins.COLONNE_AGE, bulletins.COLONNE_SCOLARITE]
             columns.extend(matiere_cols)
-            columns.extend([bulletins.COLONNE_TOTAL, bulletins.COLONNE_MOYENNE, bulletins.COLONNE_RANG, bulletins.COLONNE_OBSERVATION])
+            columns.extend([bulletins.COLONNE_TOTAL, bulletins.COLONNE_MOYENNE, bulletins.COLONNE_RANG])
+            if profil == "CP2":
+                columns.append(bulletins.COLONNE_OBSERVATION)
             df[columns].to_excel(writer, sheet_name=trimestre, index=False)
     return output

@@ -53,7 +53,7 @@ COLONNE_SEXE = "Sexe"
 COLONNE_AGE = "Age"
 COLONNE_SCOLARITE = "Scolarité"
 COLONNES_PHOTO_POSSIBLES = ["Photo", "Photo eleve", "Photo élève", "Image", "Chemin photo"]
-MATIERES = [
+MATIERES_CP2 = [
     {"libelle": "Exercices d'observation", "colonne": "Exercices d'observation"},
     {"libelle": "Expression orale", "colonne": "Expression\n orale"},
     {"libelle": "Récit / Chant", "colonne": "Recit/\nchant"},
@@ -66,6 +66,32 @@ MATIERES = [
     {"libelle": "EMC", "colonne": "EMC"},
     {"libelle": "TIC", "colonne": "TIC"},
 ]
+
+MATIERES_CE1 = [
+    {"libelle": "Écriture", "colonne": "Écriture"},
+    {"libelle": "Dictée", "colonne": "Dictée"},
+    {"libelle": "Vocabulaire", "colonne": "Vocabulaire"},
+    {"libelle": "Grammaire", "colonne": "Grammaire"},
+    {"libelle": "Conjugaison", "colonne": "Conjugaison"},
+    {"libelle": "Expression écrite", "colonne": "Expression écrite"},
+    {"libelle": "ECP", "colonne": "ECP"},
+    {"libelle": "Opération", "colonne": "Opération"},
+    {"libelle": "Problème", "colonne": "Problème"},
+    {"libelle": "Histoire", "colonne": "Histoire"},
+    {"libelle": "Géographie", "colonne": "Géographie"},
+    {"libelle": "Sciences", "colonne": "Sciences"},
+    {"libelle": "Orthographe", "colonne": "Orthographe"},
+    {"libelle": "Dessin", "colonne": "Dessin"},
+    {"libelle": "Anglais", "colonne": "Anglais"},
+    {"libelle": "Lecture", "colonne": "Lecture"},
+    {"libelle": "Récit/chant", "colonne": "Récit/chant"},
+]
+
+PROFILS_MATIERES = {"CP2": MATIERES_CP2, "CE1": MATIERES_CE1}
+# Kept as a backwards-compatible alias for existing CP2 callers.
+MATIERES = MATIERES_CP2
+PROFIL_CORRESPONDANCES = "__profil_matieres__"
+LISTE_MATIERES_CORRESPONDANCES = "__matieres__"
 BLEU = colors.HexColor("#1E0EF1")
 BLEU_FONCE = colors.HexColor("#0640BD")
 BLEU_CLAIR = colors.HexColor("#EAF3FA")
@@ -83,7 +109,55 @@ def normaliser_nom_colonne(nom):
     texte = str(nom).replace("\n", " ").replace("’", "'")
     texte = " ".join(texte.split()).strip().lower()
     texte = unicodedata.normalize("NFKD", texte)
-    return "".join(c for c in texte if not unicodedata.combining(c))
+    texte = "".join(c for c in texte if not unicodedata.combining(c))
+    return re.sub(r"\s*/\s*", "/", texte)
+
+
+def profil_matiere_pour_classe(classe):
+    texte = normaliser_nom_colonne(classe or "").upper()
+    if re.search(r"CE\s*1(?!\d)", texte):
+        return "CE1"
+    if re.search(r"CP\s*2(?!\d)", texte):
+        return "CP2"
+    if not texte or texte == "CLASSE":
+        return "CP2"
+    raise ValidationErreur(
+        f"Aucun profil de matières n'est configuré pour la classe {classe!r}. "
+        "Les profils disponibles sont CP2 et CE1."
+    )
+
+
+def matieres_pour_classe(classe):
+    profil = profil_matiere_pour_classe(classe)
+    return [dict(matiere) for matiere in PROFILS_MATIERES[profil]]
+
+
+def verifier_profil_classe(correspondances, classe):
+    profil_classe = profil_matiere_pour_classe(classe)
+    profil_feuille = correspondances.get(PROFIL_CORRESPONDANCES)
+    if profil_feuille and profil_feuille != profil_classe:
+        raise ValidationErreur(
+            f"La feuille contient des matières de {profil_feuille}, mais la classe indiquée "
+            f"({classe}) est configurée en {profil_classe}. Corrigez le champ Classe avant de générer."
+        )
+
+
+def detecter_profil_matiere(colonnes):
+    scores = []
+    for profil, matieres in PROFILS_MATIERES.items():
+        trouvees = sum(
+            trouver_colonne(colonnes, matiere["colonne"]) is not None
+            for matiere in matieres
+        )
+        scores.append((trouvees, trouvees / len(matieres), profil))
+    trouvees, ratio, profil = max(scores)
+    if ratio < 0.5:
+        raise ValidationErreur(
+            "Les en-têtes de la feuille ne correspondent ni au profil CP2 ni au profil CE1. "
+            "Vérifiez la ligne d'en-têtes et les matières."
+        )
+    return profil
+
 
 def slugifier(texte):
     texte = re.sub(r"[^a-z0-9]+", "_", normaliser_nom_colonne(texte))
@@ -94,6 +168,12 @@ def trouver_colonne(colonnes, nom_attendu):
     alias = {
         normaliser_nom_colonne("Exercices d'observation"): {
             normaliser_nom_colonne("Exercices d'obsevation"),
+        },
+        normaliser_nom_colonne("Expression écrite"): {
+            normaliser_nom_colonne("Expression écrie"),
+        },
+        normaliser_nom_colonne("Problème"): {
+            normaliser_nom_colonne("Prblème"),
         },
     }
     acceptes = {attendu} | alias.get(attendu, set())
@@ -135,17 +215,37 @@ def charger_notes(fichier_excel=FICHIER_EXCEL, feuille=FEUILLE):
     except Exception as exc:
         raise ValidationErreur(f"Impossible de lire le fichier Excel : {exc}") from exc
 
-def valider_donnees(df):
+def valider_donnees(df, profil=None):
     erreurs, avertissements, correspondances = [], [], {}
     colonnes = list(df.columns)
-    obligatoires = [COLONNE_NOM, COLONNE_TOTAL, COLONNE_MOYENNE, COLONNE_RANG, COLONNE_OBSERVATION]
-    obligatoires.extend(m["colonne"] for m in MATIERES)
+    if profil is None:
+        profil = detecter_profil_matiere(colonnes)
+    elif profil not in PROFILS_MATIERES:
+        profil = profil_matiere_pour_classe(profil)
+    matieres = [dict(matiere) for matiere in PROFILS_MATIERES[profil]]
+
+    obligatoires = [COLONNE_NOM, COLONNE_TOTAL, COLONNE_MOYENNE, COLONNE_RANG]
     for colonne in obligatoires:
         trouvee = trouver_colonne(colonnes, colonne)
         if trouvee is None:
             erreurs.append(f"Colonne obligatoire manquante : {colonne!r}")
         else:
             correspondances[colonne] = trouvee
+
+    # CP2 conserve son en-tête historique; les feuilles CE1 n'ont pas cette colonne.
+    observation_col = trouver_colonne(colonnes, COLONNE_OBSERVATION)
+    if observation_col is not None:
+        correspondances[COLONNE_OBSERVATION] = observation_col
+    elif profil == "CP2":
+        erreurs.append(f"Colonne obligatoire manquante : {COLONNE_OBSERVATION!r}")
+
+    for matiere in matieres:
+        trouvee = trouver_colonne(colonnes, matiere["colonne"])
+        if trouvee is None:
+            erreurs.append(f"Colonne obligatoire manquante pour {profil} : {matiere['colonne']!r}")
+        else:
+            correspondances[matiere["colonne"]] = trouvee
+
     for colonne_photo in COLONNES_PHOTO_POSSIBLES:
         trouvee = trouver_colonne(colonnes, colonne_photo)
         if trouvee is not None:
@@ -154,50 +254,66 @@ def valider_donnees(df):
     if erreurs:
         raise ValidationErreur("\n".join(erreurs))
     if df.empty:
-        raise ValidationErreur("Le fichier Excel ne contient aucun eleve.")
-    colonnes_matieres = [correspondances[m["colonne"]] for m in MATIERES]
+        raise ValidationErreur("Le fichier Excel ne contient aucun élève.")
+
+    correspondances[PROFIL_CORRESPONDANCES] = profil
+    correspondances[LISTE_MATIERES_CORRESPONDANCES] = matieres
+    colonnes_matieres = [correspondances[matiere["colonne"]] for matiere in matieres]
     notes = df[colonnes_matieres].apply(pd.to_numeric, errors="coerce")
     total = pd.to_numeric(df[correspondances[COLONNE_TOTAL]], errors="coerce")
     moyenne = pd.to_numeric(df[correspondances[COLONNE_MOYENNE]], errors="coerce")
     rang = pd.to_numeric(df[correspondances[COLONNE_RANG]], errors="coerce")
+
     for index, eleve in df.iterrows():
         ligne = index + 2
         nom = str(eleve[correspondances[COLONNE_NOM]]).strip()
         if not nom or nom.lower() == "nan":
-            erreurs.append(f"Ligne {ligne} : nom d'eleve manquant.")
-        for matiere, colonne_source in zip(MATIERES, colonnes_matieres):
+            erreurs.append(f"Ligne {ligne} : nom d'élève manquant.")
+        for matiere, colonne_source in zip(matieres, colonnes_matieres):
             valeur = eleve[colonne_source]
             valeur_num = pd.to_numeric(pd.Series([valeur]), errors="coerce").iloc[0]
             if pd.isna(valeur) or pd.isna(valeur_num):
-                avertissements.append(f"Ligne {ligne} ({nom}) : note vide ou non numerique pour {matiere['libelle']}.")
+                avertissements.append(
+                    f"Ligne {ligne} ({nom}) : note vide ou non numérique pour {matiere['libelle']}."
+                )
+
     if total.isna().any():
-        erreurs.append("Total absent ou non numerique aux lignes : " + ", ".join(str(i + 2) for i in df.index[total.isna()]) + ".")
+        erreurs.append("Total absent ou non numérique aux lignes : " + ", ".join(str(i + 2) for i in df.index[total.isna()]) + ".")
     if moyenne.isna().any():
-        erreurs.append("Moyenne absente ou non numerique aux lignes : " + ", ".join(str(i + 2) for i in df.index[moyenne.isna()]) + ".")
+        erreurs.append("Moyenne absente ou non numérique aux lignes : " + ", ".join(str(i + 2) for i in df.index[moyenne.isna()]) + ".")
     if rang.isna().any():
-        erreurs.append("Rang absent ou non numerique aux lignes : " + ", ".join(str(i + 2) for i in df.index[rang.isna()]) + ".")
+        erreurs.append("Rang absent ou non numérique aux lignes : " + ", ".join(str(i + 2) for i in df.index[rang.isna()]) + ".")
+
     notes_hors_limites = ((notes < 0) | (notes > 10)).any(axis=1)
     if notes_hors_limites.any():
         erreurs.append("Notes hors de l'intervalle 0-10 aux lignes : " + ", ".join(str(i + 2) for i in df.index[notes_hors_limites]) + ".")
     for libelle, serie, minimum, maximum in [
-        ("Total", total, 0, 10 * len(MATIERES)),
+        ("Total", total, 0, 10 * len(matieres)),
         ("Moyenne", moyenne, 0, 10),
         ("Rang", rang, 1, len(df)),
     ]:
         hors_limites = ((serie < minimum) | (serie > maximum)).fillna(False)
         if hors_limites.any():
             erreurs.append(f"{libelle} hors limites aux lignes : " + ", ".join(str(i + 2) for i in df.index[hors_limites]) + ".")
+
     total_calcule = notes.fillna(0).sum(axis=1)
     total_different = (total_calcule.round(6) != total.round(6)) & ~total.isna()
     if total_different.any():
-        avertissements.append("Total different de la somme des notes aux lignes : " + ", ".join(str(i + 2) for i in df.index[total_different]) + ".")
-    moyenne_calculee = total_calcule / len(MATIERES)
+        avertissements.append("Total différent de la somme des notes aux lignes : " + ", ".join(str(i + 2) for i in df.index[total_different]) + ".")
+    moyenne_calculee = total_calcule / len(matieres)
     moyenne_differente = (moyenne_calculee.round(6) != moyenne.round(6)) & ~moyenne.isna()
     if moyenne_differente.any():
-        avertissements.append(f"Moyenne differente du calcul Total / {len(MATIERES)} aux lignes : " + ", ".join(str(i + 2) for i in df.index[moyenne_differente]) + ".")
+        avertissements.append(f"Moyenne différente du calcul Total / {len(matieres)} aux lignes : " + ", ".join(str(i + 2) for i in df.index[moyenne_differente]) + ".")
     if erreurs:
         raise ValidationErreur("\n".join(erreurs))
     return correspondances, avertissements
+
+
+def _texte_observation(eleve, correspondances):
+    colonne = correspondances.get(COLONNE_OBSERVATION)
+    valeur = eleve.get(colonne, "") if colonne else ""
+    return "" if pd.isna(valeur) else str(valeur).strip()
+
 
 def format_note(valeur):
     if pd.isna(valeur):
@@ -311,24 +427,31 @@ def dessiner_carte_eleve(c, eleve, correspondances, dossier_photos, largeur, hau
 
 def dessiner_tableau_notes(c, eleve, correspondances, largeur, y):
     x = 25
+    matieres = correspondances.get(LISTE_MATIERES_CORRESPONDANCES, MATIERES)
+    dense = len(matieres) > 12
+    header_height = 18 if dense else 22
+    row_step = 14 if dense else 18
+    libelle_size = 8.2 if dense else 9.5
+    note_size = 8.5 if dense else 10
+
     c.setFillColor(BLEU)
-    c.roundRect(x, y - 6, largeur - 50, 22, 5, stroke=0, fill=1)
+    c.roundRect(x, y - 6, largeur - 50, header_height, 5, stroke=0, fill=1)
     c.setFillColor(BLANC)
-    c.setFont("Helvetica-Bold", 9)
-    c.drawString(x + 10, y, "MATIERE")
+    c.setFont("Helvetica-Bold", 8 if dense else 9)
+    c.drawString(x + 10, y, "MATIÈRE")
     c.drawRightString(largeur - 35, y, "NOTE")
-    y -= 22
-    for index, matiere in enumerate(MATIERES):
+    y -= header_height
+    for index, matiere in enumerate(matieres):
         if index % 2 == 0:
             c.setFillColor(GRIS_CLAIR)
-            c.roundRect(x, y - 5, largeur - 50, 17, 3, stroke=0, fill=1)
+            c.roundRect(x, y - 5, largeur - 50, row_step - 1, 3, stroke=0, fill=1)
         c.setFillColor(GRIS_TEXTE)
-        c.setFont("Helvetica", 9.5)
+        c.setFont("Helvetica", libelle_size)
         c.drawString(x + 10, y, matiere["libelle"])
         c.setFillColor(BLEU_FONCE)
-        c.setFont("Helvetica-Bold", 10)
+        c.setFont("Helvetica-Bold", note_size)
         c.drawRightString(largeur - 37, y, format_note(eleve[correspondances[matiere["colonne"]]]))
-        y -= 18
+        y -= row_step
     return y
 
 def dessiner_badge(c, x, y, largeur, titre, valeur, couleur):
@@ -348,17 +471,20 @@ def dessiner_resultats(c, eleve, correspondances, largeur, y):
     dessiner_badge(c, marge + w + espace, y, w, "MOYENNE", format_nombre(eleve[correspondances[COLONNE_MOYENNE]], 2), BLEU)
     dessiner_badge(c, marge + 2 * (w + espace), y, w, "RANG", format_nombre(eleve[correspondances[COLONNE_RANG]]), VERT)
     y -= 28
-    observation = str(eleve[correspondances[COLONNE_OBSERVATION]]).strip()
-    couleur = VERT if observation.lower() == "validé" else ROUGE
-    c.setFillColor(BLANC)
-    c.setStrokeColor(couleur)
-    c.roundRect(25, y - 12, largeur - 50, 24, 6, stroke=1, fill=1)
-    c.setFillColor(BLEU_FONCE)
-    c.setFont("Helvetica-Bold", 9)
-    c.drawString(36, y - 3, "Observation")
-    c.setFillColor(couleur)
-    c.setFont("Helvetica-Bold", 10)
-    c.drawCentredString(largeur / 2 + 45, y - 3, observation)
+    observation_col = correspondances.get(COLONNE_OBSERVATION)
+    if observation_col:
+        observation_valeur = eleve.get(observation_col, "")
+        observation = "" if pd.isna(observation_valeur) else str(observation_valeur).strip()
+        couleur = VERT if observation.lower() == "validé" else ROUGE if observation else GRIS_TEXTE
+        c.setFillColor(BLANC)
+        c.setStrokeColor(couleur)
+        c.roundRect(25, y - 12, largeur - 50, 24, 6, stroke=1, fill=1)
+        c.setFillColor(BLEU_FONCE)
+        c.setFont("Helvetica-Bold", 9)
+        c.drawString(36, y - 3, "Observation")
+        c.setFillColor(couleur)
+        c.setFont("Helvetica-Bold", 10)
+        c.drawCentredString(largeur / 2 + 45, y - 3, observation)
 
 def dessiner_signatures(c, largeur):
     y = 44
@@ -395,7 +521,8 @@ def generer_pdf(df, correspondances, dossier_sortie=DOSSIER_SORTIE, nom_pdf=NOM_
 
 def generer_bulletins(fichier_excel=FICHIER_EXCEL, feuille=FEUILLE, dossier_sortie=DOSSIER_SORTIE, nom_pdf=NOM_PDF, annee=ANNEE, titre=TITRE, ceb=CEB, ecole=ECOLE, classe=CLASSE):
     df = charger_notes(fichier_excel, feuille)
-    correspondances, avertissements = valider_donnees(df)
+    correspondances, avertissements = valider_donnees(df, profil=classe)
+    verifier_profil_classe(correspondances, classe)
     dossier_photos = Path(fichier_excel).resolve().parent
     avertissements.extend(verifier_photos(df, correspondances, dossier_photos))
     pdf_path = generer_pdf(df, correspondances, dossier_sortie, nom_pdf, entete_dict(annee, titre, ceb, ecole, classe), dossier_photos)
@@ -404,9 +531,11 @@ def generer_bulletins(fichier_excel=FICHIER_EXCEL, feuille=FEUILLE, dossier_sort
 def generer_bulletins_trimestre(fichier_excel, feuille, libelle_trimestre, dossier_sortie, annee=ANNEE, ceb=CEB, ecole=ECOLE, classe=CLASSE):
     return generer_bulletins(fichier_excel, feuille, dossier_sortie, f"bulletins_{slugifier(libelle_trimestre)}.pdf", annee, f"BULLETIN DU {libelle_trimestre.upper()}", ceb, ecole, classe)
 
-def extraire_resultats_trimestre(fichier_excel, feuille, code):
+def extraire_resultats_trimestre(fichier_excel, feuille, code, classe=None):
     df = charger_notes(fichier_excel, feuille)
-    correspondances, avertissements = valider_donnees(df)
+    correspondances, avertissements = valider_donnees(df, profil=classe) if classe else valider_donnees(df)
+    if classe:
+        verifier_profil_classe(correspondances, classe)
     colonne_nom = correspondances[COLONNE_NOM]
     colonne_id = trouver_colonne_identifiant(df.columns)
     lignes = []
@@ -418,9 +547,11 @@ def extraire_resultats_trimestre(fichier_excel, feuille, code):
             f"total_{code}": pd.to_numeric(eleve[correspondances[COLONNE_TOTAL]], errors="coerce"),
             f"moyenne_{code}": pd.to_numeric(eleve[correspondances[COLONNE_MOYENNE]], errors="coerce"),
             f"rang_{code}": pd.to_numeric(eleve[correspondances[COLONNE_RANG]], errors="coerce"),
-            f"observation_{code}": str(eleve[correspondances[COLONNE_OBSERVATION]]).strip(),
+            f"observation_{code}": _texte_observation(eleve, correspondances),
         })
-    return pd.DataFrame(lignes), avertissements
+    resultats = pd.DataFrame(lignes)
+    resultats.attrs["observation_disponible"] = COLONNE_OBSERVATION in correspondances
+    return resultats, avertissements
 
 
 def _verifier_cles_uniques(df, description):
@@ -437,10 +568,12 @@ def _verifier_cles_uniques(df, description):
         )
 
 
-def construire_bilan_annuel(fichier_excel, selections):
+def construire_bilan_annuel(fichier_excel, selections, classe=None):
     bilan, avertissements = None, []
+    observation_disponible = False
     for code, feuille in selections:
-        donnees, warns = extraire_resultats_trimestre(fichier_excel, feuille, code)
+        donnees, warns = extraire_resultats_trimestre(fichier_excel, feuille, code, classe)
+        observation_disponible = observation_disponible or donnees.attrs.get("observation_disponible", False)
         _verifier_cles_uniques(donnees, f"la feuille {feuille!r}")
         avertissements.extend([f"{code} : {w}" for w in warns])
         donnees = donnees.rename(columns={"nom": f"nom_{code}"})
@@ -461,7 +594,9 @@ def construire_bilan_annuel(fichier_excel, selections):
     bilan["observation_annuelle"] = bilan["moyenne_annuelle"].apply(
         lambda m: "" if pd.isna(m) else ("Validé" if m >= 5 else "Non validé")
     )
-    return bilan.sort_values(["rang_annuel", "nom"], na_position="last").reset_index(drop=True), avertissements
+    bilan = bilan.sort_values(["rang_annuel", "nom"], na_position="last").reset_index(drop=True)
+    bilan.attrs["observation_disponible"] = observation_disponible
+    return bilan, avertissements
 
 
 def libelle_periode_annuelle(code):
@@ -503,13 +638,14 @@ def decision_conseil_annuelle(moyenne, classe):
     return f"Redouble au {classe_actuelle}"
 
 def generer_bulletins_annuels(fichier_excel, selections, dossier_sortie, annee=ANNEE, ceb=CEB, ecole=ECOLE, classe=CLASSE):
-    bilan, avertissements = construire_bilan_annuel(fichier_excel, selections)
+    bilan, avertissements = construire_bilan_annuel(fichier_excel, selections, classe=classe)
     dossier_sortie = Path(dossier_sortie)
     dossier_sortie.mkdir(parents=True, exist_ok=True)
     pdf_path = dossier_sortie / "bulletins_annuels.pdf"
     c = canvas.Canvas(str(pdf_path), pagesize=A5)
     largeur, hauteur = A5
     codes = [code for code, _ in selections]
+    observation_disponible = bilan.attrs.get("observation_disponible", True)
     for _, eleve in bilan.iterrows():
         dessiner_entete(c, largeur, hauteur, entete_dict(annee, "BULLETIN ANNUEL", ceb, ecole, classe))
         y = hauteur - 150
@@ -518,15 +654,19 @@ def generer_bulletins_annuels(fichier_excel, selections, dossier_sortie, annee=A
         y -= 30
         c.setFillColor(BLEU); c.roundRect(25, y - 6, largeur - 50, 22, 5, stroke=0, fill=1)
         c.setFillColor(BLANC); c.setFont("Helvetica-Bold", 8.5)
-        c.drawString(35, y, "PERIODE"); c.drawRightString(175, y, "MOYENNE"); c.drawRightString(250, y, "RANG"); c.drawRightString(largeur - 35, y, "OBSERVATION")
+        c.drawString(35, y, "PÉRIODE"); c.drawRightString(175, y, "MOYENNE"); c.drawRightString(250, y, "RANG")
+        if observation_disponible:
+            c.drawRightString(largeur - 35, y, "OBSERVATION")
         y -= 24
         for index, code in enumerate(codes):
             if index % 2 == 0:
                 c.setFillColor(GRIS_CLAIR); c.roundRect(25, y - 5, largeur - 50, 18, 3, stroke=0, fill=1)
             c.setFillColor(GRIS_TEXTE); c.setFont("Helvetica", 9.5)
-            observation = eleve.get(f"observation_{code}", "")
-            observation = "" if pd.isna(observation) else str(observation)
-            c.drawString(35, y, libelle_periode_annuelle(code)); c.drawRightString(175, y, format_nombre(eleve.get(f"moyenne_{code}"), 2)); c.drawRightString(250, y, format_nombre(eleve.get(f"rang_{code}"))); c.drawRightString(largeur - 35, y, observation)
+            c.drawString(35, y, libelle_periode_annuelle(code)); c.drawRightString(175, y, format_nombre(eleve.get(f"moyenne_{code}"), 2)); c.drawRightString(250, y, format_nombre(eleve.get(f"rang_{code}")))
+            if observation_disponible:
+                observation = eleve.get(f"observation_{code}", "")
+                observation = "" if pd.isna(observation) else str(observation)
+                c.drawRightString(largeur - 35, y, observation)
             y -= 20
         y -= 20; w = (largeur - 58) / 2
         dessiner_badge(c, 25, y, w, "MOYENNE ANNUELLE", format_nombre(eleve["moyenne_annuelle"], 2), BLEU)
@@ -542,28 +682,39 @@ def generer_bulletins_annuels(fichier_excel, selections, dossier_sortie, annee=A
 
 def generer_tableau_synoptique(fichier_excel, feuille, libelle_trimestre, dossier_sortie, annee=ANNEE, ceb=CEB, ecole=ECOLE, classe=CLASSE):
     df = charger_notes(fichier_excel, feuille)
-    correspondances, avertissements = valider_donnees(df)
+    correspondances, avertissements = valider_donnees(df, profil=classe)
+    verifier_profil_classe(correspondances, classe)
     dossier_sortie = Path(dossier_sortie); dossier_sortie.mkdir(parents=True, exist_ok=True)
     pdf_path = dossier_sortie / f"tableau_synoptique_{slugifier(libelle_trimestre)}.pdf"
     page_size = landscape(A4); c = canvas.Canvas(str(pdf_path), pagesize=page_size); largeur, hauteur = page_size
     lignes_par_page = 24; total_pages = max(1, math.ceil(len(df) / lignes_par_page))
     moyenne_classe = pd.to_numeric(df[correspondances[COLONNE_MOYENNE]], errors="coerce").mean()
-    valides = df[correspondances[COLONNE_OBSERVATION]].astype(str).str.lower().str.contains("validé").sum()
+    observation_col = correspondances.get(COLONNE_OBSERVATION)
+    valides = (
+        df[observation_col].fillna("").astype(str).str.strip().str.lower().eq("validé").sum()
+        if observation_col else None
+    )
+    bilan_statut = f" | Validés : {valides}" if valides is not None else ""
     for page in range(total_pages):
         partie = df.iloc[page * lignes_par_page:(page + 1) * lignes_par_page]
         c.setFillColor(BLEU_FONCE); c.rect(0, hauteur - 72, largeur, 72, stroke=0, fill=1)
         c.setFillColor(BLANC); c.setFont("Helvetica-Bold", 14); c.drawString(32, hauteur - 30, f"TABLEAU SYNOPTIQUE - {libelle_trimestre.upper()}")
-        c.setFont("Helvetica", 9); c.drawString(32, hauteur - 48, f"{ecole} | {classe} | {annee}"); c.drawRightString(largeur - 32, hauteur - 30, ceb); c.drawRightString(largeur - 32, hauteur - 48, f"Moyenne classe : {format_nombre(moyenne_classe, 2)} | Validés : {valides}")
+        c.setFont("Helvetica", 9); c.drawString(32, hauteur - 48, f"{ecole} | {classe} | {annee}"); c.drawRightString(largeur - 32, hauteur - 30, ceb); c.drawRightString(largeur - 32, hauteur - 48, f"Moyenne classe : {format_nombre(moyenne_classe, 2)}{bilan_statut}")
         y = hauteur - 98; c.setFillColor(BLEU); c.roundRect(28, y - 8, largeur - 56, 24, 4, stroke=0, fill=1)
         c.setFillColor(BLANC); c.setFont("Helvetica-Bold", 9)
-        for x, label in [(32, "N°"), (72, "Nom et prenom"), (370, "Total"), (450, "Moyenne"), (535, "Rang"), (610, "Observation")]: c.drawString(x, y, label)
+        entetes = [(32, "N°"), (72, "Nom et prénom"), (370, "Total"), (450, "Moyenne"), (535, "Rang")]
+        if observation_col:
+            entetes.append((610, "Observation"))
+        for x, label in entetes: c.drawString(x, y, label)
         y -= 24
         for local_index, (_, eleve) in enumerate(partie.iterrows()):
             if local_index % 2 == 0: c.setFillColor(GRIS_CLAIR); c.rect(28, y - 6, largeur - 56, 19, stroke=0, fill=1)
             c.setFillColor(GRIS_TEXTE); c.setFont("Helvetica", 8.8)
             c.drawString(32, y, str(eleve.get("N°", page * lignes_par_page + local_index + 1)))
             texte_ajuste(c, str(eleve[correspondances[COLONNE_NOM]]).strip(), 72, y, 275, "Helvetica", 8.8, 6.5)
-            c.drawRightString(410, y, format_nombre(eleve[correspondances[COLONNE_TOTAL]])); c.drawRightString(500, y, format_nombre(eleve[correspondances[COLONNE_MOYENNE]], 2)); c.drawRightString(565, y, format_nombre(eleve[correspondances[COLONNE_RANG]])); c.drawString(610, y, str(eleve[correspondances[COLONNE_OBSERVATION]]))
+            c.drawRightString(410, y, format_nombre(eleve[correspondances[COLONNE_TOTAL]])); c.drawRightString(500, y, format_nombre(eleve[correspondances[COLONNE_MOYENNE]], 2)); c.drawRightString(565, y, format_nombre(eleve[correspondances[COLONNE_RANG]]))
+            if observation_col:
+                c.drawString(610, y, _texte_observation(eleve, correspondances))
             y -= 20
         c.setFillColor(GRIS_TEXTE); c.setFont("Helvetica", 8); c.drawRightString(largeur - 32, 24, f"Page {page + 1}/{total_pages}"); c.showPage()
     sauvegarder_canvas(c, pdf_path)
@@ -703,7 +854,7 @@ def _code_trimestre(code):
     return resultat
 
 
-def _donnees_proposition(fichier_excel, feuilles):
+def _donnees_proposition(fichier_excel, feuilles, classe=None):
     single_sheet = isinstance(feuilles, str)
     if single_sheet:
         feuilles = [("T3", feuilles)]
@@ -727,7 +878,9 @@ def _donnees_proposition(fichier_excel, feuilles):
     avertissements = []
     for code, feuille in selections:
         df = charger_notes(fichier_excel, feuille)
-        correspondances, warns = valider_donnees(df)
+        correspondances, warns = valider_donnees(df, profil=classe) if classe else valider_donnees(df)
+        if classe:
+            verifier_profil_classe(correspondances, classe)
         couleurs = _couleurs_feuille(fichier_excel, feuille)
         avertissements.extend([f"{code} : {w}" for w in warns])
         colonne_nom = correspondances[COLONNE_NOM]
@@ -746,7 +899,7 @@ def _donnees_proposition(fichier_excel, feuilles):
                 "nom_complet": nom,
                 f"moyenne_{code}": pd.to_numeric(eleve[correspondances[COLONNE_MOYENNE]], errors="coerce"),
                 f"style_moyenne_{code}": style.get("moyenne", {}),
-                f"observation_{code}": str(eleve[correspondances[COLONNE_OBSERVATION]]).strip(),
+                f"observation_{code}": _texte_observation(eleve, correspondances),
                 "sexe": "" if sexe_col is None or pd.isna(eleve.get(sexe_col, "")) else str(eleve.get(sexe_col, "")).strip(),
                 "age": "" if age_col is None or pd.isna(eleve.get(age_col, "")) else fmt_nombre_docx(eleve.get(age_col), 0),
                 "scolarite": "" if scolarite_col is None or pd.isna(eleve.get(scolarite_col, "")) else fmt_nombre_docx(eleve.get(scolarite_col), 0),
@@ -820,7 +973,7 @@ def generer_proposition_fin_annee(
         aujourd_hui = date.today()
         date_document = f"{aujourd_hui.day} {mois[aujourd_hui.month - 1]} {aujourd_hui.year}"
 
-    bilan, avertissements = _donnees_proposition(fichier_excel, feuille)
+    bilan, avertissements = _donnees_proposition(fichier_excel, feuille, classe=classe)
     dossier_sortie = Path(dossier_sortie)
     dossier_sortie.mkdir(parents=True, exist_ok=True)
     suffixe = datetime.now().strftime("%Y%m%d_%H%M%S")

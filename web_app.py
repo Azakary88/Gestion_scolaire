@@ -287,6 +287,9 @@ HTML = r"""<!doctype html>
   <script>
     let currentFile = "";
     let matieres = [];
+    let matieresClasse = "";
+    let loadedGradesClass = "";
+    let loadedGradesTrimester = "";
     const names = {"1er Trimestre": "PREMIER TRIMESTRE", "2eme Trimestre": "DEUXIEME TRIMESTRE", "3eme Trimestre": "TROISIEME TRIMESTRE"};
     const statusBox = document.getElementById("status");
     const docs = document.getElementById("docs");
@@ -336,16 +339,19 @@ HTML = r"""<!doctype html>
       statusBox.textContent = "Fichier chargé automatiquement : " + json.name + "\nFeuilles détectées : " + json.sheets.join(", ");
     }
 
-    async function initConfig() {
-      const res = await fetch("/api/config");
+    async function initConfig(classe=classeSimple()) {
+      const className = classe || "CP2 A";
+      if (matieresClasse === className) return;
+      const res = await fetch(`/api/config?classe=${encodeURIComponent(className)}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Configuration indisponible.");
       matieres = json.matieres || [];
+      matieresClasse = className;
     }
 
     async function initializeApp() {
       try {
-        await initConfig();
+        await initConfig(classeSimple());
         await Promise.all([initDefaultFile(), loadClasses(), loadDocuments()]);
       } catch (error) {
         showError("Initialisation impossible : " + error.message);
@@ -585,6 +591,11 @@ HTML = r"""<!doctype html>
     async function loadGrades() {
       const classe = document.getElementById("gradeClasse").value || classeSimple();
       const trimestre = document.getElementById("gradeTrimester").value;
+      try {
+        await initConfig(classe);
+      } catch (error) {
+        return showError("Profil de matières indisponible : " + error.message);
+      }
       const res = await fetch(`/api/notes?classe=${encodeURIComponent(classe)}&trimestre=${encodeURIComponent(trimestre)}`);
       const json = await res.json();
       if (!res.ok) return showError(json.error);
@@ -619,12 +630,19 @@ HTML = r"""<!doctype html>
         });
         body.appendChild(tr);
       });
+      loadedGradesClass = classe;
+      loadedGradesTrimester = trimestre;
       statusBox.textContent = `${(json.students || []).length} élève(s) chargés pour ${classe}, ${trimestre}.`;
     }
 
     async function saveGrades() {
       const classe = document.getElementById("gradeClasse").value || classeSimple();
       const trimestre = document.getElementById("gradeTrimester").value;
+      if (loadedGradesClass !== classe || loadedGradesTrimester !== trimestre) {
+        await loadGrades();
+        if (loadedGradesClass !== classe || loadedGradesTrimester !== trimestre) return;
+        return showError("Les notes de cette classe/période viennent d'être chargées. Vérifiez-les avant d'enregistrer.");
+      }
       const inputs = [...document.querySelectorAll("#gradesRows input[data-col]")];
       const invalid = inputs.find(input => input.value !== "" && (!Number.isFinite(Number(input.value)) || Number(input.value) < 0 || Number(input.value) > 10));
       if (invalid) return showError("Chaque note doit être comprise entre 0 et 10.");
@@ -753,7 +771,12 @@ class Handler(BaseHTTPRequestHandler):
             self.default_file()
             return
         if parsed.path == "/api/config":
-            json_response(self, {"matieres": bulletins.MATIERES})
+            query = parse_qs(parsed.query)
+            classe = query.get("classe", [bulletins.CLASSE])[0]
+            try:
+                json_response(self, {"matieres": bulletins.matieres_pour_classe(classe)})
+            except bulletins.ValidationErreur as exc:
+                json_response(self, {"error": str(exc)}, 400)
             return
         if parsed.path == "/api/classes":
             json_response(self, {"classes": school_db.classes()})
@@ -766,7 +789,10 @@ class Handler(BaseHTTPRequestHandler):
             query = parse_qs(parsed.query)
             classe = query.get("classe", [""])[0]
             trimestre = query.get("trimestre", [""])[0]
-            json_response(self, {"students": school_db.notes_for_class(classe, trimestre)})
+            try:
+                json_response(self, {"students": school_db.notes_for_class(classe, trimestre)})
+            except bulletins.ValidationErreur as exc:
+                json_response(self, {"error": str(exc)}, 400)
             return
         if parsed.path == "/download":
             try:
