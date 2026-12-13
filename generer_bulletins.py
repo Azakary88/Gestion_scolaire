@@ -102,6 +102,15 @@ GRIS_TEXTE = colors.HexColor("#526272")
 GRIS_CLAIR = colors.HexColor("#F5F7FA")
 BLANC = colors.white
 
+# Palette bordeaux et gris réservée aux bulletins individuels (trimestriels et annuels).
+BULLETIN_BORDEAUX = colors.HexColor("#7A263A")
+BULLETIN_BORDEAUX_FONCE = colors.HexColor("#541B2B")
+BULLETIN_BORDEAUX_CLAIR = colors.HexColor("#F5EBEE")
+BULLETIN_GRIS_CLAIR = colors.HexColor("#F3F4F6")
+BULLETIN_GRIS_TEXTE = colors.HexColor("#50545B")
+BULLETIN_BORDURE = colors.HexColor("#D8DADD")
+BULLETIN_GRIS_BADGE = colors.HexColor("#62666D")
+
 class ValidationErreur(Exception):
     pass
 
@@ -374,7 +383,7 @@ def verifier_photos(df, correspondances, dossier_base):
     return avertissements
 
 def dessiner_photo(c, photo_path, x, y, largeur, hauteur):
-    c.setStrokeColor(BLEU)
+    c.setStrokeColor(BULLETIN_BORDEAUX)
     c.roundRect(x, y, largeur, hauteur, 8, stroke=1, fill=0)
     if photo_path:
         try:
@@ -382,20 +391,21 @@ def dessiner_photo(c, photo_path, x, y, largeur, hauteur):
             return
         except Exception:
             pass
-    c.setFillColor(BLEU_CLAIR)
+    c.setFillColor(BULLETIN_BORDEAUX_CLAIR)
     c.roundRect(x + 3, y + 3, largeur - 6, hauteur - 6, 6, stroke=0, fill=1)
-    c.setFillColor(BLEU)
+    c.setFillColor(BULLETIN_BORDEAUX)
     c.setFont("Helvetica-Bold", 8)
     c.drawCentredString(x + largeur / 2, y + hauteur / 2 + 4, "PHOTO")
+    c.setFillColor(BULLETIN_GRIS_TEXTE)
     c.setFont("Helvetica", 6.5)
     c.drawCentredString(x + largeur / 2, y + hauteur / 2 - 7, "optionnelle")
 
 def dessiner_entete(c, largeur, hauteur, entete):
-    c.setFillColor(BLEU_FONCE)
+    c.setFillColor(BULLETIN_BORDEAUX_FONCE)
     c.rect(0, hauteur - 88, largeur, 88, stroke=0, fill=1)
-    c.setFillColor(BLEU)
+    c.setFillColor(BULLETIN_BORDEAUX)
     c.rect(0, hauteur - 88, largeur, 9, stroke=0, fill=1)
-    c.setFillColor(OR)
+    c.setFillColor(BULLETIN_BORDURE)
     c.rect(0, hauteur - 9, largeur, 9, stroke=0, fill=1)
     c.setFillColor(BLANC)
     c.setFont("Helvetica-Bold", 9)
@@ -406,19 +416,19 @@ def dessiner_entete(c, largeur, hauteur, entete):
     c.drawRightString(largeur - 28, hauteur - 42, entete["classe"])
     c.setFont("Helvetica-Bold", 11)
     c.drawCentredString(largeur / 2, hauteur - 67, entete["titre"])
-    c.setStrokeColor(BLEU_FONCE)
+    c.setStrokeColor(BULLETIN_BORDEAUX_FONCE)
     c.roundRect(15, 15, largeur - 30, hauteur - 30, 10, stroke=1, fill=0)
 
 def dessiner_carte_eleve(c, eleve, correspondances, dossier_photos, largeur, hauteur):
     y, x, w, h = hauteur - 158, 25, largeur - 50, 56
     c.setFillColor(BLANC)
-    c.setStrokeColor(BLEU_CLAIR)
+    c.setStrokeColor(BULLETIN_BORDURE)
     c.roundRect(x, y, w, h, 8, stroke=1, fill=1)
     nom = str(eleve[correspondances[COLONNE_NOM]]).strip()
-    c.setFillColor(GRIS_TEXTE)
+    c.setFillColor(BULLETIN_GRIS_TEXTE)
     c.setFont("Helvetica-Bold", 8)
     c.drawString(x + 12, y + h - 17, "ELEVE")
-    c.setFillColor(BLEU_FONCE)
+    c.setFillColor(BULLETIN_BORDEAUX_FONCE)
     texte_ajuste(c, nom, x + 12, y + h - 36, 245, "Helvetica-Bold", 13, 8)
     photo_path = chemin_photo(eleve, correspondances, dossier_photos)
     if photo_path:
@@ -434,7 +444,7 @@ def dessiner_tableau_notes(c, eleve, correspondances, largeur, y):
     libelle_size = 8.2 if dense else 9.5
     note_size = 8.5 if dense else 10
 
-    c.setFillColor(BLEU)
+    c.setFillColor(BULLETIN_BORDEAUX)
     c.roundRect(x, y - 6, largeur - 50, header_height, 5, stroke=0, fill=1)
     c.setFillColor(BLANC)
     c.setFont("Helvetica-Bold", 8 if dense else 9)
@@ -443,12 +453,12 @@ def dessiner_tableau_notes(c, eleve, correspondances, largeur, y):
     y -= header_height
     for index, matiere in enumerate(matieres):
         if index % 2 == 0:
-            c.setFillColor(GRIS_CLAIR)
+            c.setFillColor(BULLETIN_GRIS_CLAIR)
             c.roundRect(x, y - 5, largeur - 50, row_step - 1, 3, stroke=0, fill=1)
-        c.setFillColor(GRIS_TEXTE)
+        c.setFillColor(BULLETIN_GRIS_TEXTE)
         c.setFont("Helvetica", libelle_size)
         c.drawString(x + 10, y, matiere["libelle"])
-        c.setFillColor(BLEU_FONCE)
+        c.setFillColor(BULLETIN_BORDEAUX_FONCE)
         c.setFont("Helvetica-Bold", note_size)
         c.drawRightString(largeur - 37, y, format_note(eleve[correspondances[matiere["colonne"]]]))
         y -= row_step
@@ -467,19 +477,19 @@ def dessiner_resultats(c, eleve, correspondances, largeur, y):
     y -= 30
     marge, espace = 25, 8
     w = (largeur - 2 * marge - 2 * espace) / 3
-    dessiner_badge(c, marge, y, w, "TOTAL", format_nombre(eleve[correspondances[COLONNE_TOTAL]]), BLEU_FONCE)
-    dessiner_badge(c, marge + w + espace, y, w, "MOYENNE", format_nombre(eleve[correspondances[COLONNE_MOYENNE]], 2), BLEU)
-    dessiner_badge(c, marge + 2 * (w + espace), y, w, "RANG", format_nombre(eleve[correspondances[COLONNE_RANG]]), VERT)
+    dessiner_badge(c, marge, y, w, "TOTAL", format_nombre(eleve[correspondances[COLONNE_TOTAL]]), BULLETIN_BORDEAUX_FONCE)
+    dessiner_badge(c, marge + w + espace, y, w, "MOYENNE", format_nombre(eleve[correspondances[COLONNE_MOYENNE]], 2), BULLETIN_BORDEAUX)
+    dessiner_badge(c, marge + 2 * (w + espace), y, w, "RANG", format_nombre(eleve[correspondances[COLONNE_RANG]]), BULLETIN_GRIS_BADGE)
     y -= 28
     observation_col = correspondances.get(COLONNE_OBSERVATION)
     if observation_col:
         observation_valeur = eleve.get(observation_col, "")
         observation = "" if pd.isna(observation_valeur) else str(observation_valeur).strip()
-        couleur = VERT if observation.lower() == "validé" else ROUGE if observation else GRIS_TEXTE
+        couleur = VERT if observation.lower() == "validé" else ROUGE if observation else BULLETIN_GRIS_TEXTE
         c.setFillColor(BLANC)
         c.setStrokeColor(couleur)
         c.roundRect(25, y - 12, largeur - 50, 24, 6, stroke=1, fill=1)
-        c.setFillColor(BLEU_FONCE)
+        c.setFillColor(BULLETIN_BORDEAUX_FONCE)
         c.setFont("Helvetica-Bold", 9)
         c.drawString(36, y - 3, "Observation")
         c.setFillColor(couleur)
@@ -489,8 +499,8 @@ def dessiner_resultats(c, eleve, correspondances, largeur, y):
 def dessiner_signatures(c, largeur):
     y = 44
     c.setFont("Helvetica", 9)
-    c.setStrokeColor(BLEU_FONCE)
-    c.setFillColor(GRIS_TEXTE)
+    c.setStrokeColor(BULLETIN_BORDEAUX_FONCE)
+    c.setFillColor(BULLETIN_GRIS_TEXTE)
     c.drawString(30, y + 15, "LES PROFESSEURS")
     c.line(30, y, 130, y)
     c.drawRightString(largeur - 30, y + 15, "LES PARENTS")
@@ -649,10 +659,10 @@ def generer_bulletins_annuels(fichier_excel, selections, dossier_sortie, annee=A
     for _, eleve in bilan.iterrows():
         dessiner_entete(c, largeur, hauteur, entete_dict(annee, "BULLETIN ANNUEL", ceb, ecole, classe))
         y = hauteur - 150
-        c.setFillColor(BLANC); c.setStrokeColor(BLEU_CLAIR); c.roundRect(25, y, largeur - 50, 50, 8, stroke=1, fill=1)
-        c.setFillColor(BLEU_FONCE); texte_ajuste(c, eleve["nom"], 37, y + 20, 300, "Helvetica-Bold", 13, 8)
+        c.setFillColor(BLANC); c.setStrokeColor(BULLETIN_BORDURE); c.roundRect(25, y, largeur - 50, 50, 8, stroke=1, fill=1)
+        c.setFillColor(BULLETIN_BORDEAUX_FONCE); texte_ajuste(c, eleve["nom"], 37, y + 20, 300, "Helvetica-Bold", 13, 8)
         y -= 30
-        c.setFillColor(BLEU); c.roundRect(25, y - 6, largeur - 50, 22, 5, stroke=0, fill=1)
+        c.setFillColor(BULLETIN_BORDEAUX); c.roundRect(25, y - 6, largeur - 50, 22, 5, stroke=0, fill=1)
         c.setFillColor(BLANC); c.setFont("Helvetica-Bold", 8.5)
         c.drawString(35, y, "PÉRIODE"); c.drawRightString(175, y, "MOYENNE"); c.drawRightString(250, y, "RANG")
         if observation_disponible:
@@ -660,8 +670,8 @@ def generer_bulletins_annuels(fichier_excel, selections, dossier_sortie, annee=A
         y -= 24
         for index, code in enumerate(codes):
             if index % 2 == 0:
-                c.setFillColor(GRIS_CLAIR); c.roundRect(25, y - 5, largeur - 50, 18, 3, stroke=0, fill=1)
-            c.setFillColor(GRIS_TEXTE); c.setFont("Helvetica", 9.5)
+                c.setFillColor(BULLETIN_GRIS_CLAIR); c.roundRect(25, y - 5, largeur - 50, 18, 3, stroke=0, fill=1)
+            c.setFillColor(BULLETIN_GRIS_TEXTE); c.setFont("Helvetica", 9.5)
             c.drawString(35, y, libelle_periode_annuelle(code)); c.drawRightString(175, y, format_nombre(eleve.get(f"moyenne_{code}"), 2)); c.drawRightString(250, y, format_nombre(eleve.get(f"rang_{code}")))
             if observation_disponible:
                 observation = eleve.get(f"observation_{code}", "")
@@ -669,12 +679,12 @@ def generer_bulletins_annuels(fichier_excel, selections, dossier_sortie, annee=A
                 c.drawRightString(largeur - 35, y, observation)
             y -= 20
         y -= 20; w = (largeur - 58) / 2
-        dessiner_badge(c, 25, y, w, "MOYENNE ANNUELLE", format_nombre(eleve["moyenne_annuelle"], 2), BLEU)
-        dessiner_badge(c, 33 + w, y, w, "RANG ANNUEL", format_nombre(eleve["rang_annuel"]), VERT)
+        dessiner_badge(c, 25, y, w, "MOYENNE ANNUELLE", format_nombre(eleve["moyenne_annuelle"], 2), BULLETIN_BORDEAUX)
+        dessiner_badge(c, 33 + w, y, w, "RANG ANNUEL", format_nombre(eleve["rang_annuel"]), BULLETIN_GRIS_BADGE)
         y -= 34; decision = decision_conseil_annuelle(eleve["moyenne_annuelle"], classe)
-        couleur = VERT if decision.lower().startswith("passe") else ROUGE if decision.lower().startswith("redouble") else GRIS_TEXTE
+        couleur = VERT if decision.lower().startswith("passe") else ROUGE if decision.lower().startswith("redouble") else BULLETIN_GRIS_TEXTE
         c.setStrokeColor(couleur); c.setFillColor(BLANC); c.roundRect(25, y - 18, largeur - 50, 30, 6, stroke=1, fill=1)
-        c.setFillColor(BLEU_FONCE); c.setFont("Helvetica-Bold", 8.4); c.drawString(36, y, "Décision du Conseil des Professeurs :")
+        c.setFillColor(BULLETIN_BORDEAUX_FONCE); c.setFont("Helvetica-Bold", 8.4); c.drawString(36, y, "Décision du Conseil des Professeurs :")
         c.setFillColor(couleur); c.setFont("Helvetica-Bold", 9.4); c.drawRightString(largeur - 36, y, decision)
         dessiner_signatures(c, largeur); c.showPage()
     sauvegarder_canvas(c, pdf_path)
