@@ -46,7 +46,7 @@ L'interface Tkinter historique reste disponible avec `python interface_bulletins
 - Importez un fichier `.xlsx` ou `.xls`, puis choisissez les feuilles des trimestres.
 - Les matières sont sélectionnées selon le nom de classe : CP2 conserve ses 11 matières, CE1 utilise ses 17 matières et les notes restent limitées à 0–10. Indiquez « CP2 » ou « CE1 » dans le champ Classe et dans les classes d'élèves pour charger le bon profil.
 - Pour les feuilles CE1, la colonne `Observation` n'est pas requise. Les en-têtes `Expression écrie` et `Problème` sont reconnus (l'ancienne variante `Prblème` l'est aussi); `ECP`, `Opération` et `Problème` restent des matières distinctes.
-- Les bulletins PDF trimestriels et annuels utilisent une palette bordeaux et gris clair; les tableaux synoptiques conservent leur style actuel. Ces documents sont écrits dans `bulletins/`, et la génération vérifie que le profil du classeur correspond à la classe indiquée.
+- Les bulletins PDF trimestriels et annuels utilisent une palette variée bordeaux, vert et or, sur des fonds gris clair; les tableaux synoptiques conservent leur style actuel. Ces documents sont écrits dans `bulletins/`, et la génération vérifie que le profil du classeur correspond à la classe indiquée.
 - La base locale est `data/ecole_local.db`; les exports sont placés dans `exports/` et les imports dans `uploads/`.
 - Le générateur de proposition produit un document Word générique si aucun modèle n'est configuré. Pour utiliser un modèle administratif, définissez `GESTION_SCOLAIRE_MODELE_PROPOSITION` vers un fichier `.docx` compatible.
 - Les décisions de passage utilisent actuellement le seuil de moyenne 5/10. Vérifiez cette règle avec les consignes officielles de l'établissement avant d'émettre les décisions.

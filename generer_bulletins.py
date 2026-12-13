@@ -102,14 +102,15 @@ GRIS_TEXTE = colors.HexColor("#526272")
 GRIS_CLAIR = colors.HexColor("#F5F7FA")
 BLANC = colors.white
 
-# Palette bordeaux et gris réservée aux bulletins individuels (trimestriels et annuels).
+# Palette bordeaux, vert et or réservée aux bulletins individuels et annuels.
 BULLETIN_BORDEAUX = colors.HexColor("#7A263A")
 BULLETIN_BORDEAUX_FONCE = colors.HexColor("#541B2B")
 BULLETIN_BORDEAUX_CLAIR = colors.HexColor("#F5EBEE")
+BULLETIN_VERT = colors.HexColor("#2F6A55")
+BULLETIN_OR = colors.HexColor("#95630E")
 BULLETIN_GRIS_CLAIR = colors.HexColor("#F3F4F6")
 BULLETIN_GRIS_TEXTE = colors.HexColor("#50545B")
 BULLETIN_BORDURE = colors.HexColor("#D8DADD")
-BULLETIN_GRIS_BADGE = colors.HexColor("#62666D")
 
 class ValidationErreur(Exception):
     pass
@@ -403,7 +404,7 @@ def dessiner_photo(c, photo_path, x, y, largeur, hauteur):
 def dessiner_entete(c, largeur, hauteur, entete):
     c.setFillColor(BULLETIN_BORDEAUX_FONCE)
     c.rect(0, hauteur - 88, largeur, 88, stroke=0, fill=1)
-    c.setFillColor(BULLETIN_BORDEAUX)
+    c.setFillColor(BULLETIN_OR)
     c.rect(0, hauteur - 88, largeur, 9, stroke=0, fill=1)
     c.setFillColor(BULLETIN_BORDURE)
     c.rect(0, hauteur - 9, largeur, 9, stroke=0, fill=1)
@@ -444,7 +445,7 @@ def dessiner_tableau_notes(c, eleve, correspondances, largeur, y):
     libelle_size = 8.2 if dense else 9.5
     note_size = 8.5 if dense else 10
 
-    c.setFillColor(BULLETIN_BORDEAUX)
+    c.setFillColor(BULLETIN_VERT)
     c.roundRect(x, y - 6, largeur - 50, header_height, 5, stroke=0, fill=1)
     c.setFillColor(BLANC)
     c.setFont("Helvetica-Bold", 8 if dense else 9)
@@ -478,8 +479,8 @@ def dessiner_resultats(c, eleve, correspondances, largeur, y):
     marge, espace = 25, 8
     w = (largeur - 2 * marge - 2 * espace) / 3
     dessiner_badge(c, marge, y, w, "TOTAL", format_nombre(eleve[correspondances[COLONNE_TOTAL]]), BULLETIN_BORDEAUX_FONCE)
-    dessiner_badge(c, marge + w + espace, y, w, "MOYENNE", format_nombre(eleve[correspondances[COLONNE_MOYENNE]], 2), BULLETIN_BORDEAUX)
-    dessiner_badge(c, marge + 2 * (w + espace), y, w, "RANG", format_nombre(eleve[correspondances[COLONNE_RANG]]), BULLETIN_GRIS_BADGE)
+    dessiner_badge(c, marge + w + espace, y, w, "MOYENNE", format_nombre(eleve[correspondances[COLONNE_MOYENNE]], 2), BULLETIN_OR)
+    dessiner_badge(c, marge + 2 * (w + espace), y, w, "RANG", format_nombre(eleve[correspondances[COLONNE_RANG]]), BULLETIN_VERT)
     y -= 28
     observation_col = correspondances.get(COLONNE_OBSERVATION)
     if observation_col:
@@ -662,7 +663,7 @@ def generer_bulletins_annuels(fichier_excel, selections, dossier_sortie, annee=A
         c.setFillColor(BLANC); c.setStrokeColor(BULLETIN_BORDURE); c.roundRect(25, y, largeur - 50, 50, 8, stroke=1, fill=1)
         c.setFillColor(BULLETIN_BORDEAUX_FONCE); texte_ajuste(c, eleve["nom"], 37, y + 20, 300, "Helvetica-Bold", 13, 8)
         y -= 30
-        c.setFillColor(BULLETIN_BORDEAUX); c.roundRect(25, y - 6, largeur - 50, 22, 5, stroke=0, fill=1)
+        c.setFillColor(BULLETIN_VERT); c.roundRect(25, y - 6, largeur - 50, 22, 5, stroke=0, fill=1)
         c.setFillColor(BLANC); c.setFont("Helvetica-Bold", 8.5)
         c.drawString(35, y, "PÉRIODE"); c.drawRightString(175, y, "MOYENNE"); c.drawRightString(250, y, "RANG")
         if observation_disponible:
@@ -679,8 +680,8 @@ def generer_bulletins_annuels(fichier_excel, selections, dossier_sortie, annee=A
                 c.drawRightString(largeur - 35, y, observation)
             y -= 20
         y -= 20; w = (largeur - 58) / 2
-        dessiner_badge(c, 25, y, w, "MOYENNE ANNUELLE", format_nombre(eleve["moyenne_annuelle"], 2), BULLETIN_BORDEAUX)
-        dessiner_badge(c, 33 + w, y, w, "RANG ANNUEL", format_nombre(eleve["rang_annuel"]), BULLETIN_GRIS_BADGE)
+        dessiner_badge(c, 25, y, w, "MOYENNE ANNUELLE", format_nombre(eleve["moyenne_annuelle"], 2), BULLETIN_OR)
+        dessiner_badge(c, 33 + w, y, w, "RANG ANNUEL", format_nombre(eleve["rang_annuel"]), BULLETIN_VERT)
         y -= 34; decision = decision_conseil_annuelle(eleve["moyenne_annuelle"], classe)
         couleur = VERT if decision.lower().startswith("passe") else ROUGE if decision.lower().startswith("redouble") else BULLETIN_GRIS_TEXTE
         c.setStrokeColor(couleur); c.setFillColor(BLANC); c.roundRect(25, y - 18, largeur - 50, 30, 6, stroke=1, fill=1)
