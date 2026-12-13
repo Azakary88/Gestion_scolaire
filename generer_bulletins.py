@@ -73,10 +73,10 @@ MATIERES_CE1 = [
     {"libelle": "Vocabulaire", "colonne": "Vocabulaire"},
     {"libelle": "Grammaire", "colonne": "Grammaire"},
     {"libelle": "Conjugaison", "colonne": "Conjugaison"},
-    {"libelle": "Expression écrite", "colonne": "Expression écrite"},
+    {"libelle": "Expression écrite", "colonne": "Expression écrie"},
     {"libelle": "ECP", "colonne": "ECP"},
     {"libelle": "Opération", "colonne": "Opération"},
-    {"libelle": "Problème", "colonne": "Problème"},
+    {"libelle": "Problème", "colonne": "Prblème"},
     {"libelle": "Histoire", "colonne": "Histoire"},
     {"libelle": "Géographie", "colonne": "Géographie"},
     {"libelle": "Sciences", "colonne": "Sciences"},
@@ -169,11 +169,11 @@ def trouver_colonne(colonnes, nom_attendu):
         normaliser_nom_colonne("Exercices d'observation"): {
             normaliser_nom_colonne("Exercices d'obsevation"),
         },
-        normaliser_nom_colonne("Expression écrite"): {
-            normaliser_nom_colonne("Expression écrie"),
+        normaliser_nom_colonne("Expression écrie"): {
+            normaliser_nom_colonne("Expression écrite"),
         },
-        normaliser_nom_colonne("Problème"): {
-            normaliser_nom_colonne("Prblème"),
+        normaliser_nom_colonne("Prblème"): {
+            normaliser_nom_colonne("Problème"),
         },
     }
     acceptes = {attendu} | alias.get(attendu, set())
